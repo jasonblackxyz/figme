@@ -22,6 +22,7 @@ export function ArtboardTabs() {
   const [showRightArrow, setShowRightArrow] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const activeTabRef = useRef<HTMLButtonElement>(null);
 
   // Close context menu on outside click
   useEffect(() => {
@@ -63,6 +64,15 @@ export function ArtboardTabs() {
   const scrollTabs = useCallback((direction: number) => {
     scrollRef.current?.scrollBy({ left: direction * 120, behavior: 'smooth' });
   }, []);
+
+  // Keep the active tab in view when the selection changes.
+  useEffect(() => {
+    activeTabRef.current?.scrollIntoView({
+      inline: 'nearest',
+      block: 'nearest',
+      behavior: 'smooth',
+    });
+  }, [doc.activePageId]);
 
   const handleTabClick = useCallback(
     (pageId: string) => {
@@ -158,6 +168,7 @@ export function ArtboardTabs() {
             return (
               <button
                 key={page.id}
+                ref={isActive ? activeTabRef : undefined}
                 role="tab"
                 aria-selected={isActive}
                 className={`${styles.tab} ${isActive ? styles.tabActive : ''}`}
@@ -178,7 +189,7 @@ export function ArtboardTabs() {
                     data-field="page-name"
                   />
                 ) : (
-                  page.name
+                  <span className={styles.tabLabel}>{page.name}</span>
                 )}
               </button>
             );
