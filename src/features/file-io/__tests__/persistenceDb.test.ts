@@ -16,6 +16,8 @@ import { createEmptyDocument } from '@primitives/document-model/operations.ts';
 // Provide a minimal localStorage mock for forks pool mode
 const store: Record<string, string> = {};
 const localStorageMock = {
+  get length() { return Object.keys(store).length; },
+  key: (i: number) => Object.keys(store)[i] ?? null,
   getItem: (key: string) => store[key] ?? null,
   setItem: (key: string, value: string) => { store[key] = value; },
   removeItem: (key: string) => { delete store[key]; },
@@ -165,17 +167,74 @@ describe('localStorage persistence', () => {
     const loaded = loadFromLocalStorage(TAB_A);
     expect(loaded).toBeNull();
   });
+
+  it('wraps localStorage payload with savedAt and accepts legacy bare JSON', () => {
+    const doc = createEmptyDocument('Wrapped');
+    const result = saveToLocalStorage(doc, TAB_A, 12345);
+    expect(result).toEqual({ ok: true });
+    const raw = JSON.parse(store[`figmii_autosave_${TAB_A}`]!) as { savedAt: number; document: { name: string } };
+    expect(raw.savedAt).toBe(12345);
+    expect(raw.document.name).toBe('Wrapped');
+
+    // Legacy bare document JSON still loads cleanly
+    store[`figmii_autosave_${TAB_B}`] = JSON.stringify(createEmptyDocument('Bare Legacy'));
+    expect(loadFromLocalStorage(TAB_B)?.name).toBe('Bare Legacy');
+  });
+
+  it('returns structured error when localStorage throws', () => {
+    const setSpy = vi.spyOn(localStorageMock, 'setItem').mockImplementationOnce(() => {
+      throw new Error('QuotaExceededError');
+    });
+    const res = saveToLocalStorage(createEmptyDocument('Big'), TAB_A);
+    expect(res).toEqual({ ok: false, error: 'QuotaExceededError' });
+    setSpy.mockRestore();
+  });
 });
 
 describe('loadPersistedDocument', () => {
-  it('prefers IndexedDB over localStorage', async () => {
+  it('prefers IndexedDB when timestamps are equal or IDB is newer', async () => {
     const idbDoc = createEmptyDocument('From IDB');
     const lsDoc = createEmptyDocument('From LS');
-    await saveToDB(idbDoc, TAB_A);
-    saveToLocalStorage(lsDoc, TAB_A);
+    saveToLocalStorage(lsDoc, TAB_A, 1000);
+    await saveToDB(idbDoc, TAB_A, 2000);
 
     const loaded = await loadPersistedDocument(TAB_A);
     expect(loaded!.name).toBe('From IDB');
+  });
+
+  it('prefers localStorage when localStorage savedAt is newer than IndexedDB (e.g. beforeunload flush)', async () => {
+    const idbDoc = createEmptyDocument('Older IDB');
+    const lsDoc = createEmptyDocument('Newer Unload LS');
+    await saveToDB(idbDoc, TAB_A, 1000);
+    saveToLocalStorage(lsDoc, TAB_A, 5000);
+
+    const loaded = await loadPersistedDocument(TAB_A);
+    expect(loaded!.name).toBe('Newer Unload LS');
+  });
+
+  it('skips corrupt newest IndexedDB snapshot and falls back to older valid snapshot', async () => {
+    await saveToDB(createEmptyDocument('Valid Older'), TAB_A, 1000);
+
+    // Manually insert a corrupt newer record
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open('figmii-persistence', 2);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('saves', 'readwrite');
+      tx.objectStore('saves').add({
+        timestamp: 2000,
+        tabId: TAB_A,
+        document: { broken: true },
+      });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+
+    const loaded = await loadPersistedDocument(TAB_A);
+    expect(loaded?.name).toBe('Valid Older');
   });
 
   it('falls back to localStorage when IndexedDB is empty', async () => {
@@ -265,5 +324,20 @@ describe('enforceGlobalCap', () => {
     });
     db.close();
     expect(count).toBe(5);
+  });
+
+  it('never evicts the newest record of a tab with a recent heartbeat', async () => {
+    const now = Date.now();
+    // Live tab has oldest record (timestamp 100) + recent heartbeat
+    store['figmii_heartbeat_live-tab'] = String(now);
+    await saveToDB(createEmptyDocument('Live Oldest'), 'live-tab', 100);
+
+    for (let i = 0; i < 6; i++) {
+      await saveToDB(createEmptyDocument(`Dead ${i}`), `dead-${i}`, 200 + i);
+    }
+
+    await enforceGlobalCap(3);
+
+    expect((await loadLatestFromDB('live-tab'))?.name).toBe('Live Oldest');
   });
 });

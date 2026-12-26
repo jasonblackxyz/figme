@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   RUNTIME_ROLES,
   type RuntimeAction,
@@ -88,6 +88,59 @@ function LabelPickerForm({ editingRegion }: LabelPickerFormProps) {
 
   const [state, setState] = useState<InternalState>(() => defaultStateFromRegion(editingRegion));
   const [propsError, setPropsError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+
+  const handleCancel = useCallback(() => {
+    closeLabelPicker();
+    clearRegionDraft();
+  }, [closeLabelPicker, clearRegionDraft]);
+
+  useEffect(() => {
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeButtonRef.current?.focus();
+    return () => {
+      previousFocus?.focus();
+    };
+  }, []);
+
+  const handleDialogKeyDown = useCallback((e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      handleCancel();
+      return;
+    }
+
+    if (e.key !== 'Tab') return;
+
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+
+    const focusable = Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+      ),
+    );
+
+    if (focusable.length === 0) {
+      e.preventDefault();
+      dialog.focus();
+      return;
+    }
+
+    const first = focusable[0]!;
+    const last = focusable[focusable.length - 1]!;
+    const active = document.activeElement;
+
+    if (e.shiftKey && (active === first || !dialog.contains(active))) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (active === last || !dialog.contains(active))) {
+      e.preventDefault();
+      first.focus();
+    }
+  }, [handleCancel]);
 
   if (!labelPicker.open || !labelPicker.rect) return null;
 
@@ -158,19 +211,29 @@ function LabelPickerForm({ editingRegion }: LabelPickerFormProps) {
     }
   };
 
-  const handleCancel = () => {
-    closeLabelPicker();
-    clearRegionDraft();
-  };
-
   return (
-    <div className={styles.backdrop} role="dialog" aria-modal="true" aria-labelledby="figmii-label-picker-title">
-      <div className={styles.dialog} data-component="label-picker">
+    <div
+      className={styles.backdrop}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) handleCancel();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        className={styles.dialog}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="figmii-label-picker-title"
+        tabIndex={-1}
+        onKeyDown={handleDialogKeyDown}
+        data-component="label-picker"
+      >
         <div className={styles.header}>
           <h2 id="figmii-label-picker-title" className={styles.title}>
             {editingRegion ? 'Edit Region Label' : 'Label Region'}
           </h2>
           <button
+            ref={closeButtonRef}
             type="button"
             className={styles.closeButton}
             aria-label="Close label picker"
@@ -336,7 +399,7 @@ function BindingEditor({ bindings, onChange }: BindingEditorProps) {
   return (
     <div className={styles.editorList} data-component="bindings-editor">
       {bindings.length === 0 && (
-        <span style={{ color: '#888', fontSize: 11 }}>No bindings yet.</span>
+        <span style={{ color: 'var(--color-text-dim)', fontSize: 11 }}>No bindings yet.</span>
       )}
       {bindings.map((b, idx) => (
         <div key={idx} className={styles.editorRow}>
@@ -408,7 +471,7 @@ function InteractionEditor({ interactions, onChange }: InteractionEditorProps) {
   return (
     <div className={styles.editorList} data-component="interactions-editor">
       {interactions.length === 0 && (
-        <span style={{ color: '#888', fontSize: 11 }}>No interactions yet.</span>
+        <span style={{ color: 'var(--color-text-dim)', fontSize: 11 }}>No interactions yet.</span>
       )}
       {interactions.map((i, idx) => (
         <div key={idx} className={styles.editorRow}>

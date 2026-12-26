@@ -180,4 +180,59 @@ describe('App', () => {
     const expandButton = screen.getByLabelText('Expand layers panel');
     await waitFor(() => expect(expandButton).toHaveFocus());
   });
+
+  it('omits aria-describedby on #app-root and gives duplicate landmarks distinct labels', () => {
+    useUiStore.setState({ interfaceMode: 'human' });
+    const { container } = render(<App />);
+
+    const root = container.querySelector('#app-root');
+    expect(root).not.toHaveAttribute('aria-describedby');
+
+    const headers = Array.from(container.querySelectorAll('header'));
+    expect(headers).toHaveLength(2);
+    expect(new Set(headers.map((h) => h.getAttribute('aria-label'))).size).toBe(2);
+
+    const asides = Array.from(container.querySelectorAll('aside'));
+    expect(asides).toHaveLength(2);
+    expect(new Set(asides.map((a) => a.getAttribute('aria-label'))).size).toBe(2);
+  });
+
+  it('keeps Add page outside role="tablist", switches pages without pushing undo, generates unique page names, and avoids button-nested input on rename', () => {
+    render(<App />);
+
+    const tablist = screen.getByRole('tablist');
+    const addButton = screen.getByRole('button', { name: 'Add page' });
+    expect(tablist.contains(addButton)).toBe(false);
+
+    // Add a second page
+    fireEvent.click(addButton);
+    expect(useDocumentStore.getState().document.pages.map((p) => p.name)).toEqual(['Page 1', 'Page 2']);
+
+    // Rename Page 1 via double click — input must not be nested inside a <button>
+    const page1Tab = screen.getByRole('tab', { name: 'Page 1' });
+    fireEvent.doubleClick(page1Tab);
+    const renameInput = screen.getByLabelText('Rename page');
+    expect(renameInput.closest('button')).toBeNull();
+    fireEvent.keyDown(renameInput, { key: 'Escape' });
+
+    // Switching page tabs is view-only: does not push undo, clears transient selection/editing
+    useDocumentStore.setState({ undoStack: [] });
+    useUiStore.setState({ selectedLayerIds: ['layer-1'], editingLayerId: 'layer-1' });
+    fireEvent.click(screen.getByRole('tab', { name: 'Page 1' }));
+    expect(useDocumentStore.getState().undoStack).toHaveLength(0);
+    expect(useUiStore.getState().selectedLayerIds).toEqual([]);
+    expect(useUiStore.getState().editingLayerId).toBeNull();
+
+    // Deleting Page 1 (leaving Page 2) and adding a new page produces unique Page 3 (not duplicate Page 2)
+    const page1Id = useDocumentStore.getState().document.pages[0]!.id;
+    const page2Tab = screen.getByRole('tab', { name: 'Page 2' });
+    expect(page2Tab).toBeInTheDocument();
+    fireEvent.contextMenu(screen.getByRole('tab', { name: 'Page 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Page' }));
+    expect(useDocumentStore.getState().document.pages.find((p) => p.id === page1Id)).toBeUndefined();
+
+    fireEvent.click(addButton);
+    const names = useDocumentStore.getState().document.pages.map((p) => p.name);
+    expect(new Set(names).size).toBe(names.length);
+  });
 });

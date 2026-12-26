@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo } from 'react';
+import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { useDocumentStore } from '@stores/documentStore.ts';
 import { extractDocumentColors } from '@primitives/color-utils/conversions.ts';
 import styles from './ColorPicker.module.css';
@@ -6,6 +6,14 @@ import styles from './ColorPicker.module.css';
 interface Props {
   currentColor: string;
   onSelect: (hex: string) => void;
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
 }
 
 export function SwatchPanel({ currentColor, onSelect }: Props) {
@@ -29,11 +37,19 @@ export function SwatchPanel({ currentColor, onSelect }: Props) {
   const [editingCollectionId, setEditingCollectionId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const tabsRef = useRef<HTMLDivElement>(null);
-  const activeTabRef = useRef<HTMLButtonElement>(null);
+  const activeTabRef = useRef<HTMLElement | null>(null);
+
+  const setActiveTabNode = useCallback((el: HTMLElement | null) => {
+    activeTabRef.current = el;
+  }, []);
 
   // Center the active tab on change
   useEffect(() => {
-    activeTabRef.current?.scrollIntoView({ inline: 'center', behavior: 'smooth', block: 'nearest' });
+    activeTabRef.current?.scrollIntoView?.({
+      inline: 'center',
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      block: 'nearest',
+    });
   }, [activeTab]);
 
   const activeColors = activeTab === 'document'
@@ -76,51 +92,86 @@ export function SwatchPanel({ currentColor, onSelect }: Props) {
     setEditingCollectionId(null);
   };
 
+  const handleDeleteCollection = (collectionId: string) => {
+    removeSwatchCollection(collectionId);
+    if (activeTab === collectionId) setActiveTab('document');
+  };
+
   return (
     <div className={styles.swatchPanel}>
       {/* Tab bar */}
       <div className={styles.tabBarWrapper}>
         <div className={styles.tabBar} ref={tabsRef}>
           <button
-            ref={activeTab === 'document' ? activeTabRef : undefined}
+            type="button"
+            ref={activeTab === 'document' ? setActiveTabNode : undefined}
             className={`${styles.tab} ${activeTab === 'document' ? styles.tabActive : ''}`}
             onClick={() => setActiveTab('document')}
           >
             Document
           </button>
-          {collections.map(c => (
-            <button
-              key={c.id}
-              ref={activeTab === c.id ? activeTabRef : undefined}
-              className={`${styles.tab} ${activeTab === c.id ? styles.tabActive : ''}`}
-              onClick={() => setActiveTab(c.id)}
-              onDoubleClick={() => handleStartRename(c.id, c.name)}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                if (confirm(`Delete collection "${c.name}"?`)) {
-                  removeSwatchCollection(c.id);
-                  if (activeTab === c.id) setActiveTab('document');
-                }
-              }}
-            >
-              {editingCollectionId === c.id ? (
-                <input
-                  className={styles.tabRenameInput}
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  onBlur={handleCommitRename}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleCommitRename();
-                    if (e.key === 'Escape') setEditingCollectionId(null);
+          {collections.map(c => {
+            const isActive = activeTab === c.id;
+            const isEditing = editingCollectionId === c.id;
+
+            if (isEditing) {
+              return (
+                <div
+                  key={c.id}
+                  ref={isActive ? setActiveTabNode : undefined}
+                  className={`${styles.tab} ${isActive ? styles.tabActive : ''}`}
+                >
+                  <input
+                    className={styles.tabRenameInput}
+                    value={editName}
+                    aria-label="Rename swatch collection"
+                    onChange={(e) => setEditName(e.target.value)}
+                    onBlur={handleCommitRename}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleCommitRename();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setEditingCollectionId(null);
+                      }
+                    }}
+                    autoFocus
+                    onClick={(e) => e.stopPropagation()}
+                  />
+                </div>
+              );
+            }
+
+            return (
+              <div key={c.id} className={styles.tabGroup}>
+                <button
+                  type="button"
+                  ref={isActive ? setActiveTabNode : undefined}
+                  className={`${styles.tab} ${isActive ? styles.tabActive : ''}`}
+                  onClick={() => setActiveTab(c.id)}
+                  onDoubleClick={() => handleStartRename(c.id, c.name)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    handleDeleteCollection(c.id);
                   }}
-                  autoFocus
-                  onClick={(e) => e.stopPropagation()}
-                />
-              ) : (
-                c.name
-              )}
-            </button>
-          ))}
+                >
+                  {c.name}
+                </button>
+                <button
+                  type="button"
+                  className={styles.tabDeleteButton}
+                  onClick={() => handleDeleteCollection(c.id)}
+                  aria-label={`Delete collection ${c.name}`}
+                  title={`Delete collection ${c.name}`}
+                >
+                  &times;
+                </button>
+              </div>
+            );
+          })}
         </div>
       </div>
 
@@ -132,26 +183,40 @@ export function SwatchPanel({ currentColor, onSelect }: Props) {
           </span>
         )}
         {activeColors.map((color, i) => (
-          <button
-            key={`${color}-${i}`}
-            className={`${styles.swatch} ${color.toLowerCase() === currentColor.toLowerCase() ? styles.swatchSelected : ''}`}
-            style={{ backgroundColor: color }}
-            onClick={() => onSelect(color)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              if (activeTab !== 'document') {
-                removeColorFromCollection(activeTab, i);
-              }
-            }}
-            title={color}
-            aria-label={`Color ${color}`}
-          />
+          <div key={`${color}-${i}`} className={styles.swatchItem}>
+            <button
+              type="button"
+              className={`${styles.swatch} ${color.toLowerCase() === currentColor.toLowerCase() ? styles.swatchSelected : ''}`}
+              style={{ backgroundColor: color }}
+              onClick={() => onSelect(color)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                if (activeTab !== 'document') {
+                  removeColorFromCollection(activeTab, i);
+                }
+              }}
+              title={color}
+              aria-label={`Color ${color}`}
+            />
+            {activeTab !== 'document' && (
+              <button
+                type="button"
+                className={styles.swatchDeleteButton}
+                onClick={() => removeColorFromCollection(activeTab, i)}
+                aria-label={`Remove color ${color}`}
+                title={`Remove color ${color}`}
+              >
+                &times;
+              </button>
+            )}
+          </div>
         ))}
       </div>
 
       {/* Save button */}
       <div className={styles.saveRow}>
         <button
+          type="button"
           className={styles.saveButton}
           onClick={() => setShowSaveMenu(!showSaveMenu)}
           title="Save color to collection"
@@ -162,6 +227,7 @@ export function SwatchPanel({ currentColor, onSelect }: Props) {
           <div className={styles.saveMenu}>
             {collections.map(c => (
               <button
+                type="button"
                 key={c.id}
                 className={styles.saveMenuItem}
                 onClick={() => handleSave(c.id)}
@@ -175,13 +241,25 @@ export function SwatchPanel({ currentColor, onSelect }: Props) {
                 placeholder="New collection..."
                 value={newCollectionName}
                 onChange={(e) => setNewCollectionName(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') handleCreateAndSave(); }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleCreateAndSave();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setShowSaveMenu(false);
+                  }
+                }}
                 autoFocus
               />
               <button
+                type="button"
                 className={styles.saveNewButton}
                 onClick={handleCreateAndSave}
                 disabled={!newCollectionName.trim()}
+                aria-label="Create collection"
               >
                 +
               </button>

@@ -363,3 +363,76 @@ describe('createEmptyPage (Background)', () => {
     expect(bg.children).toEqual([]);
   });
 });
+
+describe('cycle & Background safety', () => {
+  it('terminates safely on cyclic parentId/children graphs', () => {
+    const page = createEmptyPage('Cyclic');
+    page.layers.g1 = {
+      id: 'g1',
+      kind: 'group',
+      name: 'G1',
+      rect: { col: 0, row: 0, width: 1, height: 1 },
+      visible: true,
+      locked: false,
+      opacity: 1,
+      styleKey: 'bg',
+      parentId: 'g2',
+      children: ['g2'],
+      properties: {},
+    };
+    page.layers.g2 = {
+      id: 'g2',
+      kind: 'group',
+      name: 'G2',
+      rect: { col: 0, row: 0, width: 1, height: 1 },
+      visible: true,
+      locked: false,
+      opacity: 1,
+      styleKey: 'bg',
+      parentId: 'g1',
+      children: ['g1'],
+      properties: {},
+    };
+    page.layerOrder.push('g1');
+
+    expect(flattenLayerOrder(page)).toEqual([bgId(page), 'g1', 'g2']);
+    expect(isEffectivelyLocked(page, 'g1')).toBe(false);
+    expect(isEffectivelyHidden(page, 'g1')).toBe(false);
+    expect(getDepth(page, 'g1')).toBe(1);
+    const removed = removeLayer(page, 'g1');
+    expect(removed.layers.g1).toBeUndefined();
+    expect(removed.layers.g2).toBeUndefined();
+  });
+
+  it('refuses to group Background or move layers into Background, and guards ungroupLayers when group is absent from order', () => {
+    const page = pageWithLayers(2);
+    const bg = bgId(page);
+    const ids = contentIds(page);
+
+    const groupedWithBg = groupLayers(page, [bg, ids[0]!]);
+    expect(groupedWithBg.layers[bg]?.parentId).toBeUndefined();
+    expect(groupedWithBg.layerOrder[0]).toBe(bg);
+
+    const movedIntoBg = moveLayerToGroup(page, ids[0]!, bg);
+    expect(movedIntoBg).toBe(page);
+
+    // Ungroup when group ID is missing from layerOrder must NOT delete the last unrelated sibling
+    const orphanPage = pageWithLayers(2);
+    const orphanIds = contentIds(orphanPage);
+    orphanPage.layers.orphanGroup = {
+      id: 'orphanGroup',
+      kind: 'group',
+      name: 'Orphan',
+      rect: { col: 0, row: 0, width: 1, height: 1 },
+      visible: true,
+      locked: false,
+      opacity: 1,
+      styleKey: 'bg',
+      children: [],
+      properties: {},
+    };
+    const ungrouped = ungroupLayers(orphanPage, 'orphanGroup');
+    expect(ungrouped.layerOrder).toContain(orphanIds[0]!);
+    expect(ungrouped.layerOrder).toContain(orphanIds[1]!);
+  });
+});

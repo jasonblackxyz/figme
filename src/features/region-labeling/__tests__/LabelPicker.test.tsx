@@ -102,4 +102,21 @@ describe('LabelPicker', () => {
     fireEvent.click(screen.getByText('Save & Label Another'));
     expect(useToolStore.getState().activeTool).toBe('region-paint');
   });
+
+  it('Escape in an open RuntimeComponentKindPicker closes only the dropdown and not LabelPicker', () => {
+    render(<LabelPicker />);
+    const kindInput = document.querySelector('[data-property="componentKind"]') as HTMLInputElement;
+
+    fireEvent.focus(kindInput);
+    expect(document.querySelector('[data-component="runtime-kind-options"]')).toBeInTheDocument();
+
+    // First Escape closes the kind picker listbox without closing LabelPicker
+    fireEvent.keyDown(kindInput, { key: 'Escape' });
+    expect(document.querySelector('[data-component="runtime-kind-options"]')).not.toBeInTheDocument();
+    expect(useUiStore.getState().labelPicker.open).toBe(true);
+
+    // Second Escape closes LabelPicker
+    fireEvent.keyDown(kindInput, { key: 'Escape' });
+    expect(useUiStore.getState().labelPicker.open).toBe(false);
+  });
 });

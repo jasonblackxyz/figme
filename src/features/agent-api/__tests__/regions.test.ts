@@ -292,4 +292,55 @@ describe('FIGMII.regions validation', () => {
     expect(diagnostics[0]?.message).toMatch(/^region_/);
     expect(diagnostics.some((d) => d.code === 'INPUT_WITHOUT_VALUE_BINDING')).toBe(true);
   });
+
+  it('guards inferRegionFromGroupedLayers against cyclic group children', () => {
+    const doc = useDocumentStore.getState().document;
+    const page = doc.pages[0]!;
+    const cyclicPage = {
+      ...page,
+      layers: {
+        ...page.layers,
+        'grp-a': {
+          id: 'grp-a',
+          kind: 'group' as const,
+          name: 'Group A',
+          rect: { col: 0, row: 0, width: 10, height: 5 },
+          visible: true,
+          locked: false,
+          opacity: 1,
+          styleKey: 'bg' as const,
+          children: ['grp-b', 'leaf-1'],
+          properties: {},
+        },
+        'grp-b': {
+          id: 'grp-b',
+          kind: 'group' as const,
+          name: 'Group B',
+          rect: { col: 0, row: 0, width: 10, height: 5 },
+          visible: true,
+          locked: false,
+          opacity: 1,
+          styleKey: 'bg' as const,
+          children: ['grp-a'],
+          properties: {},
+        },
+        'leaf-1': {
+          id: 'leaf-1',
+          kind: 'border-box' as const,
+          name: 'Leaf',
+          rect: { col: 2, row: 3, width: 8, height: 4 },
+          visible: true,
+          locked: false,
+          opacity: 1,
+          styleKey: 'border' as const,
+          properties: { borderStyle: 'rounded' as const },
+        },
+      },
+      layerOrder: [...page.layerOrder, 'grp-a'],
+    };
+    useDocumentStore.setState({ document: { ...doc, pages: [cyclicPage] } });
+
+    const regionId = api.regions.inferRegionFromGroupedLayers('grp-a', 'card');
+    expect(api.regions.getRegion(regionId)?.shape.rect).toEqual({ col: 2, row: 3, width: 8, height: 4 });
+  });
 });

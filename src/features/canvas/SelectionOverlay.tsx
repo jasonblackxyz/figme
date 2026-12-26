@@ -65,7 +65,8 @@ export function SelectionOverlay({ gridConfig, panX, panY }: SelectionOverlayPro
         y: e.clientY - canvasRect.top - viewportState.panY,
       };
 
-      docState.pushUndo();
+      let lastRect: GridRect = origRect;
+      let hasPushedUndo = false;
 
       const onMove = (me: PointerEvent) => {
         const currentPointerPx = {
@@ -81,12 +82,26 @@ export function SelectionOverlay({ gridConfig, panX, panY }: SelectionOverlayPro
         );
 
         const newRect = computeResizedRect(origRect, handle, deltaCol, deltaRow);
+        if (
+          newRect.col === lastRect.col &&
+          newRect.row === lastRect.row &&
+          newRect.width === lastRect.width &&
+          newRect.height === lastRect.height
+        ) {
+          return;
+        }
+        lastRect = newRect;
 
         const ds = useDocumentStore.getState();
         const pg = ds.document.pages.find((p) => p.id === ds.document.activePageId);
         if (!pg) return;
         const currentLayer = pg.layers[layerId];
         if (!currentLayer || isEffectivelyLocked(pg, layerId)) return;
+
+        if (!hasPushedUndo) {
+          ds.pushUndo();
+          hasPushedUndo = true;
+        }
 
         const updatedPage = updateLayer(pg, layerId, { rect: newRect });
         const updatedDoc = {

@@ -37,4 +37,28 @@ describe('mountFigmiiApi', () => {
     expect(warn).toHaveBeenNthCalledWith(1, '[FIGMII] window.FigMe is deprecated; use window.FIGMII instead.');
     expect(warn).toHaveBeenNthCalledWith(2, '[FIGMII] window.Figmii is deprecated; use window.FIGMII instead.');
   });
+
+  it('deep-freezes window.FIGMII namespaces while keeping Zustand stores functional and logs FIGMII_EXPORT', () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    mountFigmiiApi();
+    const api = window.FIGMII!;
+
+    expect(Object.isFrozen(api)).toBe(true);
+    expect(Object.isFrozen(api.version)).toBe(true);
+    expect(Object.isFrozen(api.stores)).toBe(true);
+    expect(Object.isFrozen(api.export)).toBe(true);
+    expect(Object.isFrozen(api.regions)).toBe(true);
+    expect(Object.isFrozen(api.viewport)).toBe(true);
+    expect(Object.isFrozen(api.primitives)).toBe(true);
+
+    // Stores remain usable via Zustand methods
+    expect(api.stores.document.getState().document).toBeDefined();
+
+    // Export logs use canonical FIGMII_EXPORT prefix
+    api.export.toDesignPackage();
+    api.export.toSemantics();
+    expect(logSpy).toHaveBeenCalledWith('FIGMII_EXPORT', expect.objectContaining({ format: 'design-package' }));
+    expect(logSpy).toHaveBeenCalledWith('FIGMII_EXPORT', expect.objectContaining({ format: 'semantics' }));
+  });
 });

@@ -3,12 +3,26 @@ import type { TextFlowConfig, TextFlowResult, FlowLine, FlowSegment } from './ty
 import { parseInlineMarkdown } from './parser.ts';
 import type { InlineSegment } from './parser.ts';
 
+export interface ComputeTextFlowStyleOptions {
+  defaultStyleKey?: StyleKey;
+  headingStyleKey?: StyleKey;
+  boldStyleKey?: StyleKey;
+}
+
 /**
  * A word token with its style info, used during word-wrap processing.
  */
 interface StyledWord {
   text: string;
   styleKey: StyleKey;
+}
+
+function clampKerning(kerning: number): 0 | 1 | 2 {
+  if (!Number.isFinite(kerning)) return 0;
+  const floored = Math.floor(kerning);
+  if (floored <= 0) return 0;
+  if (floored >= 2) return 2;
+  return 1;
 }
 
 /**
@@ -23,21 +37,24 @@ interface StyledWord {
  * - Returns FlowLine[] with each line's segments positioned at correct col
  * - Detects overflow (lines exceeding available height)
  */
-export function computeTextFlow(config: TextFlowConfig): TextFlowResult {
-  const { content, boundingRect, padding, kerning, lineSpacing, alignment } = config;
+export function computeTextFlow(config: TextFlowConfig & ComputeTextFlowStyleOptions): TextFlowResult {
+  const { content, boundingRect, padding, lineSpacing, alignment } = config;
+  const kerning = clampKerning(config.kerning);
 
-  // Compute available dimensions after padding
-  const availWidth = boundingRect.width - padding.left - padding.right;
-  const availHeight = boundingRect.height - padding.top - padding.bottom;
+  // Compute integer available dimensions after padding
+  const rawAvailWidth = boundingRect.width - padding.left - padding.right;
+  const rawAvailHeight = boundingRect.height - padding.top - padding.bottom;
+  const availWidth = Number.isFinite(rawAvailWidth) ? Math.floor(rawAvailWidth) : 0;
+  const availHeight = Number.isFinite(rawAvailHeight) ? Math.floor(rawAvailHeight) : 0;
 
-  if (availWidth <= 0 || availHeight <= 0 || content.length === 0) {
+  if (availWidth < 1 || availHeight < 1 || content.length === 0) {
     return { lines: [], totalRows: 0, overflow: false, overflowLineCount: 0 };
   }
 
-  // Parse markdown using default style keys
-  const defaultStyleKey: StyleKey = 'text';
-  const headingStyleKey: StyleKey = 'modalHeading';
-  const boldStyleKey: StyleKey = 'textBold';
+  // Parse markdown using caller-provided or default style keys
+  const defaultStyleKey: StyleKey = config.defaultStyleKey ?? 'text';
+  const headingStyleKey: StyleKey = config.headingStyleKey ?? 'modalHeading';
+  const boldStyleKey: StyleKey = config.boldStyleKey ?? 'textBold';
 
   // Split content by newlines first to handle hard line breaks
   const contentLines = content.split('\n');
@@ -129,21 +146,35 @@ function segmentsToWords(segments: InlineSegment[]): StyledWord[] {
 }
 
 /**
- * Compute the display width of a word given a kerning level.
+ * Compute the display width of a word given a kerning level (codepoint-safe).
  * Kerning 0 = normal (no extra spacing), 1 = one space between chars, 2 = two spaces between chars.
  */
+function charCount(text: string): number {
+  return Array.from(text).length;
+}
+
 function wordDisplayWidth(text: string, kerning: 0 | 1 | 2): number {
-  if (text.length === 0) return 0;
-  if (kerning === 0) return text.length;
+  const len = charCount(text);
+  if (len === 0) return 0;
+  if (kerning === 0) return len;
   // kerning N: each char is 1 wide, plus N spaces between each pair
-  return text.length + (text.length - 1) * kerning;
+  return len + (len - 1) * kerning;
 }
 
 function maxCharsThatFit(availWidth: number, kerning: 0 | 1 | 2): number {
-  if (availWidth <= 0) return 0;
-  if (kerning === 0) return availWidth;
+  const width = Math.floor(availWidth);
+  if (width <= 0) return 0;
+  if (kerning === 0) return width;
   // Inverse of: width = chars + (chars - 1) * kerning = chars * (1 + kerning) - kerning
-  return Math.floor((availWidth + kerning) / (1 + kerning));
+  return Math.floor((width + kerning) / (1 + kerning));
+}
+
+function trimTrailingSpaceWords(words: StyledWord[]): StyledWord[] {
+  let end = words.length;
+  while (end > 0 && words[end - 1]!.text.trim().length === 0) {
+    end--;
+  }
+  return end === words.length ? words : words.slice(0, end);
 }
 
 /**
@@ -159,6 +190,7 @@ function wordWrap(
     return [[]];
   }
 
+  const safeWidth = Math.max(1, Math.floor(availWidth));
   const lines: StyledWord[][] = [];
   let currentLine: StyledWord[] = [];
   let currentWidth = 0;
@@ -169,17 +201,18 @@ function wordWrap(
     if (isSpace) {
       const wWidth = wordDisplayWidth(word.text, kerning);
       // Spaces: add if they fit, otherwise skip at line start
-      if (currentLine.length > 0 && currentWidth + wWidth <= availWidth) {
+      if (currentLine.length > 0 && currentWidth + wWidth <= safeWidth) {
         currentLine.push(word);
         currentWidth += wWidth;
       }
       continue;
     }
 
-    let remainingText = word.text;
-    while (remainingText.length > 0) {
+    let remainingChars = Array.from(word.text);
+    while (remainingChars.length > 0) {
+      const remainingText = remainingChars.join('');
       const remainingWidth = wordDisplayWidth(remainingText, kerning);
-      const availableWidth = currentLine.length === 0 ? availWidth : availWidth - currentWidth;
+      const availableWidth = currentLine.length === 0 ? safeWidth : safeWidth - currentWidth;
 
       if (remainingWidth <= availableWidth) {
         currentLine.push({ text: remainingText, styleKey: word.styleKey });
@@ -187,28 +220,29 @@ function wordWrap(
         break;
       }
 
-      if (currentLine.length > 0 && remainingWidth <= availWidth) {
-        lines.push(currentLine);
+      if (currentLine.length > 0 && remainingWidth <= safeWidth) {
+        lines.push(trimTrailingSpaceWords(currentLine));
         currentLine = [];
         currentWidth = 0;
         continue;
       }
 
-      const charsThatFit = maxCharsThatFit(availableWidth, kerning);
-      if (charsThatFit <= 0) {
-        lines.push(currentLine);
+      const rawCharsThatFit = maxCharsThatFit(availableWidth, kerning);
+      if (rawCharsThatFit <= 0 && currentLine.length > 0) {
+        lines.push(trimTrailingSpaceWords(currentLine));
         currentLine = [];
         currentWidth = 0;
         continue;
       }
 
-      const chunkText = remainingText.slice(0, charsThatFit);
+      const charsThatFit = Math.max(1, rawCharsThatFit);
+      const chunkText = remainingChars.slice(0, charsThatFit).join('');
       currentLine.push({ text: chunkText, styleKey: word.styleKey });
       currentWidth += wordDisplayWidth(chunkText, kerning);
-      remainingText = remainingText.slice(charsThatFit);
+      remainingChars = remainingChars.slice(charsThatFit);
 
-      if (remainingText.length > 0) {
-        lines.push(currentLine);
+      if (remainingChars.length > 0) {
+        lines.push(trimTrailingSpaceWords(currentLine));
         currentLine = [];
         currentWidth = 0;
       }
@@ -217,7 +251,7 @@ function wordWrap(
 
   // Flush last line
   if (currentLine.length > 0) {
-    lines.push(currentLine);
+    lines.push(trimTrailingSpaceWords(currentLine));
   } else if (lines.length === 0) {
     lines.push([]);
   }
@@ -230,12 +264,13 @@ function wordWrap(
  * Applies alignment within the available width.
  */
 function layoutLine(
-  words: StyledWord[],
+  rawWords: StyledWord[],
   leftPadding: number,
   availWidth: number,
   alignment: 'left' | 'center' | 'right',
   kerning: 0 | 1 | 2,
 ): FlowSegment[] {
+  const words = trimTrailingSpaceWords(rawWords);
   if (words.length === 0) return [];
 
   // Build the full text of the line from words, compute total width
@@ -255,12 +290,12 @@ function layoutLine(
     startCol += Math.max(0, availWidth - totalWidth);
   }
 
-  // Place each word as a segment
+  // Place each word as a segment (codepoint-safe)
   let col = startCol;
   for (const word of words) {
     if (kerning > 0) {
       const spacer = ' '.repeat(kerning);
-      const spacedText = word.text.split('').join(spacer);
+      const spacedText = Array.from(word.text).join(spacer);
       segments.push({
         text: spacedText,
         styleKey: word.styleKey,
@@ -273,7 +308,7 @@ function layoutLine(
         styleKey: word.styleKey,
         col,
       });
-      col += word.text.length;
+      col += charCount(word.text);
     }
   }
 

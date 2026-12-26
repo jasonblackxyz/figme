@@ -42,9 +42,22 @@ export function RegionProperties({ region }: RegionPropertiesProps) {
 
   const diagnostics = useMemo(() => validateRegionAuthoring(region), [region]);
 
+  const regionSyncKey = `${region.id}:${region.semanticId ?? ''}`;
+  const [syncedRegionKey, setSyncedRegionKey] = useState(regionSyncKey);
+  const [semanticIdDraft, setSemanticIdDraft] = useState(region.semanticId ?? '');
+  if (syncedRegionKey !== regionSyncKey) {
+    setSyncedRegionKey(regionSyncKey);
+    setSemanticIdDraft(region.semanticId ?? '');
+  }
+
   const setKind = (kind: RuntimeComponentKind) => updateRegion(region.id, { componentKind: kind });
-  const setSemanticId = (raw: string) =>
-    updateRegion(region.id, { semanticId: raw.trim() ? slugifyRuntimeId(raw, 'region') : undefined });
+  const commitSemanticId = (raw: string) => {
+    const nextSemanticId = raw.trim() ? slugifyRuntimeId(raw, 'region') : undefined;
+    setSemanticIdDraft(nextSemanticId ?? '');
+    if (nextSemanticId !== region.semanticId) {
+      updateRegion(region.id, { semanticId: nextSemanticId });
+    }
+  };
   const setRole = (raw: string) =>
     updateRegion(region.id, { role: raw === '' ? undefined : (raw as RuntimeRole) });
   const setExportMode = (mode: 'runtime' | 'oracle-only' | 'ignore') =>
@@ -96,8 +109,20 @@ export function RegionProperties({ region }: RegionPropertiesProps) {
           <label className={styles.fieldLabel}>ID</label>
           <input
             className={styles.fieldInput}
-            value={region.semanticId ?? ''}
-            onChange={(e) => setSemanticId(e.target.value)}
+            value={semanticIdDraft}
+            onChange={(e) => setSemanticIdDraft(e.target.value)}
+            onBlur={() => commitSemanticId(semanticIdDraft)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitSemanticId(semanticIdDraft);
+                e.currentTarget.blur();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setSemanticIdDraft(region.semanticId ?? '');
+                e.currentTarget.blur();
+              }
+            }}
             placeholder="(auto)"
             data-property="semanticId"
           />
@@ -187,8 +212,8 @@ export function RegionProperties({ region }: RegionPropertiesProps) {
                   fontSize: 11,
                   padding: '4px 6px',
                   borderRadius: 3,
-                  background: d.severity === 'error' ? 'rgba(220,38,38,0.12)' : 'rgba(234,179,8,0.12)',
-                  color: d.severity === 'error' ? '#fca5a5' : '#fde68a',
+                  background: d.severity === 'error' ? 'rgba(220,38,38,0.12)' : 'rgba(234,179,8,0.14)',
+                  color: d.severity === 'error' ? '#991b1b' : '#854d0e',
                   border: `1px solid ${d.severity === 'error' ? '#dc2626' : '#ca8a04'}`,
                 }}
               >

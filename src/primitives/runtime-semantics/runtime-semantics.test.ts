@@ -3,6 +3,7 @@ import { createEmptyDocument } from '@primitives/document-model/operations.ts';
 import type { FigMeDocument, Layer } from '@primitives/document-model/types.ts';
 import { inferRuntimeSemantics } from './inference.ts';
 import { buildDesignPackage } from './exporter.ts';
+import { buildDesignPackageExport } from './designPackageExporter.ts';
 import { validateRuntimeSemantics } from './validator.ts';
 
 function addLayer(doc: FigMeDocument, layer: Layer): FigMeDocument {
@@ -164,6 +165,69 @@ describe('runtime semantics', () => {
     expect(validateRuntimeSemantics(withBadRoute)).toContainEqual(expect.objectContaining({
       code: 'INVALID_NAVIGATION_ROUTE',
     }));
+  });
+
+  it('gathers custom color tokens only from selected pages and avoids duplicate diagnostics', () => {
+    const base = createEmptyDocument('Scoped Tokens');
+    const second = createEmptyDocument('Second');
+    const page1 = {
+      ...base.pages[0]!,
+      id: 'page-1',
+      runtime: { ...base.pages[0]!.runtime, screenId: 'screen-1' },
+      layers: {
+        ...base.pages[0]!.layers,
+        'p1-box': { ...borderLayer('p1-box', 'P1', 1), customColors: { color: '#11aa22', bg: '#000000' } },
+      },
+      layerOrder: [...base.pages[0]!.layerOrder, 'p1-box'],
+      regions: {
+        'r-toggle': {
+          id: 'r-toggle',
+          semanticId: 'dark-toggle',
+          componentKind: 'toggle' as const,
+          shape: { rect: { col: 1, row: 1, width: 8, height: 1 } },
+          bindings: [{ slot: 'checked', path: 'ui.dark' }],
+        },
+        'r-input': {
+          id: 'r-input',
+          semanticId: 'bad-input',
+          componentKind: 'text-input' as const,
+          shape: { rect: { col: 1, row: 3, width: 12, height: 3 } },
+          bindings: [],
+        },
+      },
+      regionOrder: ['r-toggle', 'r-input'],
+    };
+    const page2 = {
+      ...second.pages[0]!,
+      id: 'page-2',
+      runtime: { ...second.pages[0]!.runtime, screenId: 'screen-2' },
+      layers: {
+        ...second.pages[0]!.layers,
+        'p2-box': { ...borderLayer('p2-box', 'P2', 1), customColors: { color: '#ff00ee', bg: '#123456' } },
+      },
+      layerOrder: [...second.pages[0]!.layerOrder, 'p2-box'],
+    };
+    const doc: FigMeDocument = {
+      ...base,
+      pages: [page1, page2],
+      activePageId: 'page-1',
+    };
+
+    const result = buildDesignPackageExport(doc, { selectedPageIds: ['page-1'] });
+    const tokenValues = Object.values(result.package.tokens);
+
+    // Page 1 custom color included, Page 2 custom color excluded
+    expect(tokenValues.some((t) => t.color === '#11aa22')).toBe(true);
+    expect(tokenValues.some((t) => t.color === '#ff00ee')).toBe(false);
+
+    // No duplicate RESERVED_COMPONENT_KIND or TEXT_INPUT_MISSING_VALUE_BINDING diagnostics
+    const reservedWarnings = result.diagnostics.filter((d) => d.code === 'RESERVED_COMPONENT_KIND');
+    expect(reservedWarnings).toHaveLength(1);
+    const inputBindingErrors = result.diagnostics.filter(
+      (d) => d.code === 'INPUT_WITHOUT_VALUE_BINDING' || d.code === 'TEXT_INPUT_MISSING_VALUE_BINDING',
+    );
+    expect(inputBindingErrors).toHaveLength(1);
+    expect(inputBindingErrors[0]?.code).toBe('INPUT_WITHOUT_VALUE_BINDING');
   });
 
 });

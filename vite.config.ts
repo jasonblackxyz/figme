@@ -6,12 +6,12 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      '@primitives': path.resolve(__dirname, 'src/primitives'),
-      '@features': path.resolve(__dirname, 'src/features'),
-      '@stores': path.resolve(__dirname, 'src/stores'),
-      '@renderer': path.resolve(__dirname, 'src/renderer'),
-      '@hooks': path.resolve(__dirname, 'src/hooks'),
-      '@shared': path.resolve(__dirname, 'src/shared'),
+      '@primitives': path.resolve(import.meta.dirname, 'src/primitives'),
+      '@features': path.resolve(import.meta.dirname, 'src/features'),
+      '@stores': path.resolve(import.meta.dirname, 'src/stores'),
+      '@renderer': path.resolve(import.meta.dirname, 'src/renderer'),
+      '@hooks': path.resolve(import.meta.dirname, 'src/hooks'),
+      '@shared': path.resolve(import.meta.dirname, 'src/shared'),
     },
   },
   server: {
@@ -25,6 +25,19 @@ export default defineConfig({
   css: {
     modules: {
       localsConvention: 'camelCase',
+    },
+  },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-react', test: /node_modules\/(react|react-dom|scheduler)/ },
+            { name: 'vendor-jszip', test: /node_modules\/jszip/ },
+            { name: 'vendor-icons', test: /node_modules\/lucide-react/ },
+          ],
+        },
+      },
     },
   },
 })

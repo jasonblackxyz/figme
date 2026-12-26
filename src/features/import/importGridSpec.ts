@@ -3,7 +3,12 @@ import type { GridConfig } from '@primitives/grid-engine/types.ts';
 import type { Palette, StyleKey } from '@primitives/style-system/types.ts';
 import type { GridSpec, GridSpecPage, GridSpecLayer } from '@features/export/gridspec/types.ts';
 import { normalizeRuntimeMetadata } from '@primitives/runtime-semantics/defaults.ts';
-import { migrateDocument } from '@primitives/document-model/serialization.ts';
+import {
+  assertSafeGridDimensions,
+  migrateDocument,
+  safeJsonParse,
+  validateDocumentStructure,
+} from '@primitives/document-model/serialization.ts';
 
 /**
  * Import a GridSpec JSON string back into a FIGMIIDocument.
@@ -12,7 +17,10 @@ import { migrateDocument } from '@primitives/document-model/serialization.ts';
  * Only `customColors`, `cellColorOverrides`, and viewport scroll are lost.
  */
 export function importGridSpec(json: string): FIGMIIDocument {
-  const parsed: unknown = JSON.parse(json);
+  const parsed: unknown = safeJsonParse(json);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Invalid GridSpec: expected a JSON object');
+  }
   const schema = (parsed as { $schema?: unknown }).$schema;
 
   if (schema !== 'figmii-gridspec-v1' && schema !== 'figme-gridspec-v1') {
@@ -20,6 +28,14 @@ export function importGridSpec(json: string): FIGMIIDocument {
   }
 
   const spec = parsed as GridSpec;
+  if (!spec.grid || typeof spec.grid !== 'object') {
+    throw new Error('Invalid GridSpec: missing grid configuration');
+  }
+  assertSafeGridDimensions(spec.grid.cols, spec.grid.rows, 'Invalid GridSpec grid');
+
+  if (!Array.isArray(spec.pages) || spec.pages.length === 0) {
+    throw new Error('Invalid GridSpec: pages must be a non-empty array');
+  }
 
   const gridConfig: GridConfig = {
     fontFamily: spec.grid.fontFamily,
@@ -33,12 +49,19 @@ export function importGridSpec(json: string): FIGMIIDocument {
 
   const palette = spec.palette as Palette;
 
-  const pages: FIGMIIPage[] = spec.pages.map((specPage) =>
-    rebuildPage(specPage),
-  );
+  const pages: FIGMIIPage[] = spec.pages.map((specPage) => {
+    if (specPage.gridOverride) {
+      assertSafeGridDimensions(
+        specPage.gridOverride.cols ?? spec.grid.cols,
+        specPage.gridOverride.rows ?? spec.grid.rows,
+        `Invalid GridSpec page "${specPage.name}" gridOverride`,
+      );
+    }
+    return rebuildPage(specPage);
+  });
 
   const components: Record<string, ComponentDef> = {};
-  for (const comp of spec.components) {
+  for (const comp of spec.components ?? []) {
     components[comp.id] = {
       id: comp.id,
       name: comp.name,
@@ -47,7 +70,7 @@ export function importGridSpec(json: string): FIGMIIDocument {
     };
   }
 
-  return migrateDocument({
+  const candidate: FIGMIIDocument = {
     id: spec.document.id,
     name: spec.document.name,
     gridConfig,
@@ -61,7 +84,9 @@ export function importGridSpec(json: string): FIGMIIDocument {
       updatedAt: spec.document.updatedAt,
       version: spec.document.version,
     },
-  });
+  };
+
+  return migrateDocument(validateDocumentStructure(candidate));
 }
 
 function rebuildPage(specPage: GridSpecPage): FIGMIIPage {

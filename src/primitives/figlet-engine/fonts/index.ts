@@ -32,6 +32,8 @@ const FONT_SOURCES: Record<string, string> = {
  * @returns The parsed FigletFont, or null if the name is not recognized
  */
 export function getFigletFont(name: string): FigletFont | null {
+  if (!Object.hasOwn(FONT_SOURCES, name)) return null;
+
   const cached = fontCache.get(name);
   if (cached) return cached;
 

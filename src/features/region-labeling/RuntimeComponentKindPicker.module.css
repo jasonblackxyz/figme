@@ -12,7 +12,6 @@
   font-size: 12px;
   padding: 5px 8px;
   border-radius: 3px;
-  outline: none;
 }
 
 .input:focus {
@@ -76,9 +75,11 @@
   background: var(--color-surface-raised, rgba(255, 255, 255, 0.06));
 }
 
-.optionSelected {
-  color: #fff;
-  background: rgba(37, 99, 235, 0.24);
+.optionSelected,
+.optionSelected:hover,
+.optionSelected.optionActive {
+  color: #ffffff;
+  background: var(--color-accent);
 }
 
 .empty {

@@ -4,13 +4,44 @@ import type { GridConfig } from '@primitives/grid-engine/types.ts';
 import type { ColorOverrideMap } from '@primitives/document-model/colorOverrides.ts';
 import { flattenLayerOrder } from '@primitives/document-model/hierarchy.ts';
 import { getPageCanvasSizeInfo } from '@primitives/document-model/canvasSize.ts';
-import { serializeDocument } from '@primitives/document-model/serialization.ts';
+import {
+  sanitizeCssColor,
+  serializeDocument,
+} from '@primitives/document-model/serialization.ts';
 
 /**
  * Serialize the full document as formatted JSON.
  */
 export function exportAsJson(doc: FIGMIIDocument): string {
   return serializeDocument(doc);
+}
+
+function safeFontWeight(weight: unknown): string | null {
+  if (weight === 'normal' || weight === 'bold') return weight;
+  if (typeof weight === 'number' && Number.isFinite(weight) && weight >= 100 && weight <= 900) {
+    return String(Math.round(weight));
+  }
+  if (typeof weight === 'string') {
+    const trimmed = weight.trim();
+    if (trimmed === 'normal' || trimmed === 'bold') return trimmed;
+    if (/^\d{3}$/.test(trimmed)) {
+      const numeric = Number(trimmed);
+      if (numeric >= 100 && numeric <= 900) return String(numeric);
+    }
+  }
+  return null;
+}
+
+function safePositiveNumber(value: unknown, fallback: number, max = 100_000): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= max
+    ? value
+    : fallback;
+}
+
+function safeNonNegativeNumber(value: unknown, fallback: number, max = 100_000): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= max
+    ? value
+    : fallback;
 }
 
 /**
@@ -29,6 +60,16 @@ export function exportAsHtml(
     ? Object.values(activePage.regions ?? {}).filter((region) => region.exportMode !== 'ignore')
     : [];
 
+  const safeFontSize = safePositiveNumber(gridConfig.fontSize, 14, 500);
+  const safeLineHeight = safePositiveNumber(gridConfig.lineHeight, 1.35, 20);
+  const safeCellWidth = safePositiveNumber(gridConfig.cellWidth, 8.4, 500);
+  const safeCellHeight = safePositiveNumber(gridConfig.cellHeight, 18.9, 500);
+  const safeCanvasCols = safePositiveNumber(gridConfig.canvasCols, buffer.width || 1, 1000);
+  const bodyBg = sanitizeCssColor(
+    Object.hasOwn(palette, 'bg') ? palette.bg?.bg : undefined,
+    '#000000',
+  );
+
   let bodyRows = '';
   for (let r = 0; r < buffer.height; r++) {
     const row = buffer.chars[r];
@@ -42,11 +83,12 @@ export function exportAsHtml(
     for (let c = 0; c < buffer.width; c++) {
       const ch = row[c] ?? ' ';
       const styleKey = styleRow[c] ?? 'bg';
-      const styleDef = palette[styleKey];
+      const styleDef = Object.hasOwn(palette, styleKey) ? palette[styleKey] : undefined;
       const override = colorOverrides?.[`${r},${c}`];
-      const resolvedColor = override?.color ?? styleDef?.color ?? '#ffffff';
-      const resolvedBg = override?.bg ?? styleDef?.bg ?? '#000000';
-      const style = `color:${resolvedColor};background:${resolvedBg}${styleDef?.fontWeight ? `;font-weight:${styleDef.fontWeight}` : ''}`;
+      const resolvedColor = sanitizeCssColor(override?.color ?? styleDef?.color, '#ffffff');
+      const resolvedBg = sanitizeCssColor(override?.bg ?? styleDef?.bg, '#000000');
+      const fontWeight = safeFontWeight(styleDef?.fontWeight);
+      const style = `color:${resolvedColor};background:${resolvedBg}${fontWeight ? `;font-weight:${fontWeight}` : ''}`;
 
       if (style !== currentStyle) {
         if (segment) {
@@ -71,13 +113,17 @@ export function exportAsHtml(
       region.role ? `data-role="${escapeAttr(region.role)}"` : '',
       `data-component-kind="${escapeAttr(region.componentKind)}"`,
     ].filter(Boolean).join(' ');
+    const rectCol = safeNonNegativeNumber(region.shape?.rect?.col, 0);
+    const rectRow = safeNonNegativeNumber(region.shape?.rect?.row, 0);
+    const rectWidth = safePositiveNumber(region.shape?.rect?.width, 1);
+    const rectHeight = safePositiveNumber(region.shape?.rect?.height, 1);
     const style = [
-      `left:${region.shape.rect.col * gridConfig.cellWidth}px`,
-      `top:${region.shape.rect.row * gridConfig.cellHeight}px`,
-      `width:${region.shape.rect.width * gridConfig.cellWidth}px`,
-      `height:${region.shape.rect.height * gridConfig.cellHeight}px`,
+      `left:${rectCol * safeCellWidth}px`,
+      `top:${rectRow * safeCellHeight}px`,
+      `width:${rectWidth * safeCellWidth}px`,
+      `height:${rectHeight * safeCellHeight}px`,
     ].join(';');
-    return `<div class="semantic-region" ${attrs} style="${style}"></div>`;
+    return `<div class="semantic-region" ${attrs} style="${escapeAttr(style)}"></div>`;
   }).join('\n');
 
   const runtimeJson = JSON.stringify({
@@ -90,18 +136,19 @@ export function exportAsHtml(
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
 <title>${escapeHtml(doc.name)}</title>
 <style>
 body {
   margin: 0;
   padding: 16px;
-  background: ${palette.bg.bg};
+  background: ${bodyBg};
   font-family: 'IBM Plex Mono', 'Courier New', monospace;
-  font-size: ${gridConfig.fontSize}px;
-  line-height: ${gridConfig.lineHeight};
+  font-size: ${safeFontSize}px;
+  line-height: ${safeLineHeight};
 }
-.grid { white-space: pre; position: relative; width: ${gridConfig.canvasCols * gridConfig.cellWidth}px; }
-.row { height: ${gridConfig.cellHeight}px; }
+.grid { white-space: pre; position: relative; width: ${safeCanvasCols * safeCellWidth}px; }
+.row { height: ${safeCellHeight}px; }
 .semantic-layer { position: absolute; inset: 0; pointer-events: none; }
 .semantic-region {
   position: absolute;
@@ -160,7 +207,12 @@ function escapeHtml(str: string): string {
 }
 
 function escapeAttr(str: string): string {
-  return str.replace(/"/g, '&quot;');
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function escapeJsonScript(str: string): string {

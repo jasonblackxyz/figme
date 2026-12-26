@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { memo, useMemo, type ReactNode } from 'react';
 import type { StampBuffer } from '@primitives/stamp-system/types.ts';
 import type { Palette } from '@primitives/style-system/types.ts';
 import type { GridConfig } from '@primitives/grid-engine/types.ts';
@@ -22,7 +22,7 @@ interface GridRendererProps {
  * Each span has data-col (start column) and data-row attributes for agent accessibility.
  * Viewport metadata is exposed via data attributes on the container.
  */
-export function GridRenderer({
+export const GridRenderer = memo(function GridRenderer({
   buffer,
   palette,
   gridConfig,
@@ -32,27 +32,36 @@ export function GridRenderer({
   scrollRow = 0,
   colorOverrides,
 }: GridRendererProps): ReactNode {
-  const rows = renderGridToElements(buffer, palette, colorOverrides);
+  const rows = useMemo(
+    () => renderGridToElements(buffer, palette, colorOverrides),
+    [buffer, palette, colorOverrides],
+  );
 
-  const fontStyle = gridConfig
-    ? {
-        fontFamily: gridConfig.fontFamily,
-        fontSize: gridConfig.fontSize + 'px',
-        lineHeight: gridConfig.cellHeight + 'px',
-        whiteSpace: 'pre' as const,
-      }
-    : {
-        fontFamily: "'IBM Plex Mono', monospace",
-        whiteSpace: 'pre' as const,
-        lineHeight: '18.9px',
-      };
+  const fontStyle = useMemo(
+    () =>
+      gridConfig
+        ? {
+            fontFamily: gridConfig.fontFamily,
+            fontSize: gridConfig.fontSize + 'px',
+            lineHeight: gridConfig.cellHeight + 'px',
+            whiteSpace: 'pre' as const,
+          }
+        : {
+            fontFamily: "'IBM Plex Mono', monospace",
+            whiteSpace: 'pre' as const,
+            lineHeight: '18.9px',
+          },
+    [gridConfig],
+  );
+
+  const rowHeight = gridConfig ? `${gridConfig.cellHeight}px` : '18.9px';
 
   return (
     <div
       className="grid-renderer"
       role="application"
       aria-label="Design Canvas"
-      aria-description="ASCII grid preview. DOM-based rendering: div rows containing span segments. Each span has data-col and data-row. Click to select, drag to move."
+      aria-description={`ASCII grid preview (${buffer.width} columns by ${buffer.height} rows). DOM-based rendering: div rows containing span segments. Each span has data-col and data-row. Click to select, drag to move.`}
       data-zoom={zoom}
       data-scroll-col={scrollCol}
       data-scroll-row={scrollRow}
@@ -64,7 +73,8 @@ export function GridRenderer({
           key={row.row}
           className="grid-row"
           data-row={row.row}
-          style={{ display: 'flex', height: gridConfig ? `${gridConfig.cellHeight}px` : '18.9px' }}
+          aria-hidden="true"
+          style={{ display: 'flex', height: rowHeight }}
         >
           {row.spans.map((span) => (
             <span
@@ -91,4 +101,4 @@ export function GridRenderer({
       ))}
     </div>
   );
-}
+});

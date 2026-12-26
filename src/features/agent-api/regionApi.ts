@@ -606,7 +606,10 @@ export function buildRegionApi(ctx: RegionApiContext) {
       throw new Error(`FIGMII.regions.inferRegionFromGroupedLayers: layer "${groupId}" is not a group.`);
     }
 
+    const visited = new Set<string>([groupId]);
     const collectDescendants = (id: string, acc: string[]) => {
+      if (visited.has(id)) return;
+      visited.add(id);
       const layer = page.layers[id];
       if (!layer) return;
       if (layer.kind === 'group' && layer.children) {

@@ -8,6 +8,11 @@ let startClientY = 0;
 let startPanX = 0;
 let startPanY = 0;
 
+export function cancelHandTool(): void {
+  isDragging = false;
+  handTool.cursor = 'grab';
+}
+
 export const handTool: ToolHandler = {
   cursor: 'grab',
 

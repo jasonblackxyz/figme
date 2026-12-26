@@ -3,6 +3,28 @@ import type { RegionShape, SemanticRegion } from './types.ts';
 
 const cellKey = (row: number, col: number) => `${row},${col}`;
 
+const MAX_REGION_DIM = 1000;
+const MAX_REGION_CELLS = 100_000;
+
+function sanitizeRegionRect(rect: GridRect): { row: number; col: number; width: number; height: number } {
+  if (
+    !Number.isFinite(rect.row) ||
+    !Number.isFinite(rect.col) ||
+    !Number.isFinite(rect.width) ||
+    !Number.isFinite(rect.height)
+  ) {
+    return { row: 0, col: 0, width: 0, height: 0 };
+  }
+  const width = Math.max(0, Math.min(MAX_REGION_DIM, Math.floor(rect.width)));
+  const height = Math.max(0, Math.min(MAX_REGION_DIM, Math.floor(rect.height)));
+  return {
+    row: Math.floor(rect.row),
+    col: Math.floor(rect.col),
+    width,
+    height,
+  };
+}
+
 /**
  * Compute the smallest rectangle that contains every given cell.
  * Returns a 0-cell rect at (0,0) if cells is empty.
@@ -34,13 +56,17 @@ export function boundingRectFromCells(cells: ReadonlyArray<GridPosition>): GridR
  * the rect that are NOT included. These belong in `RegionShape.exclude`.
  */
 export function computeExclude(rect: GridRect, cells: ReadonlyArray<GridPosition>): GridPosition[] {
-  if (rect.width <= 0 || rect.height <= 0) return [];
+  const safe = sanitizeRegionRect(rect);
+  if (safe.width <= 0 || safe.height <= 0) return [];
   const included = new Set<string>();
   for (const cell of cells) included.add(cellKey(cell.row, cell.col));
 
   const exclude: GridPosition[] = [];
-  for (let r = rect.row; r < rect.row + rect.height; r++) {
-    for (let c = rect.col; c < rect.col + rect.width; c++) {
+  let visited = 0;
+  for (let r = safe.row; r < safe.row + safe.height; r++) {
+    for (let c = safe.col; c < safe.col + safe.width; c++) {
+      if (visited >= MAX_REGION_CELLS) return exclude;
+      visited++;
       if (!included.has(cellKey(r, c))) exclude.push({ row: r, col: c });
     }
   }
@@ -98,10 +124,14 @@ export function findRegionAtCell(
  */
 export function expandShapeToCells(shape: RegionShape): GridPosition[] {
   const cells: GridPosition[] = [];
-  const { rect, exclude } = shape;
-  const excludeSet = new Set((exclude ?? []).map((c) => cellKey(c.row, c.col)));
-  for (let r = rect.row; r < rect.row + rect.height; r++) {
-    for (let c = rect.col; c < rect.col + rect.width; c++) {
+  const safe = sanitizeRegionRect(shape.rect);
+  if (safe.width <= 0 || safe.height <= 0) return cells;
+  const excludeSet = new Set((shape.exclude ?? []).map((c) => cellKey(c.row, c.col)));
+  let visited = 0;
+  for (let r = safe.row; r < safe.row + safe.height; r++) {
+    for (let c = safe.col; c < safe.col + safe.width; c++) {
+      if (visited >= MAX_REGION_CELLS) return cells;
+      visited++;
       if (excludeSet.has(cellKey(r, c))) continue;
       cells.push({ row: r, col: c });
     }

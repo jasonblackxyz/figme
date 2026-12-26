@@ -106,6 +106,19 @@ describe('regionShape primitives', () => {
       expect(cells).toContainEqual({ row: 0, col: 1 });
       expect(cells).toContainEqual({ row: 1, col: 0 });
     });
+
+    it('bounds huge region rects safely without OOM', () => {
+      const cells = expandShapeToCells({
+        rect: { col: 0, row: 0, width: 100_000, height: 100_000 },
+      });
+      expect(cells.length).toBeLessThanOrEqual(100_000);
+
+      const excluded = computeExclude(
+        { col: 0, row: 0, width: 100_000, height: 100_000 },
+        [],
+      );
+      expect(excluded.length).toBeLessThanOrEqual(100_000);
+    });
   });
 
   describe('unionRect', () => {

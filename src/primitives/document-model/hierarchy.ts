@@ -6,11 +6,14 @@ import type { FIGMIIPage, Layer } from './types.ts';
  */
 export function flattenLayerOrder(page: FIGMIIPage): string[] {
   const result: string[] = [];
+  const visited = new Set<string>();
 
   function walk(ids: string[]) {
     for (const id of ids) {
+      if (visited.has(id)) continue;
       const layer: Layer | undefined = page.layers[id];
       if (!layer) continue;
+      visited.add(id);
       result.push(id);
       if (layer.kind === 'group' && layer.children?.length) {
         walk(layer.children);
@@ -26,8 +29,10 @@ export function flattenLayerOrder(page: FIGMIIPage): string[] {
  * True if the layer itself or any ancestor is locked.
  */
 export function isEffectivelyLocked(page: FIGMIIPage, layerId: string): boolean {
+  const visited = new Set<string>();
   let id: string | undefined = layerId;
-  while (id) {
+  while (id && !visited.has(id)) {
+    visited.add(id);
     const layer: Layer | undefined = page.layers[id];
     if (!layer) return false;
     if (layer.locked) return true;
@@ -40,8 +45,10 @@ export function isEffectivelyLocked(page: FIGMIIPage, layerId: string): boolean 
  * True if the layer itself or any ancestor is hidden.
  */
 export function isEffectivelyHidden(page: FIGMIIPage, layerId: string): boolean {
+  const visited = new Set<string>();
   let id: string | undefined = layerId;
-  while (id) {
+  while (id && !visited.has(id)) {
+    visited.add(id);
     const layer: Layer | undefined = page.layers[id];
     if (!layer) return false;
     if (!layer.visible) return true;
@@ -55,8 +62,10 @@ export function isEffectivelyHidden(page: FIGMIIPage, layerId: string): boolean 
  */
 export function getDepth(page: FIGMIIPage, layerId: string): number {
   let depth = 0;
+  const visited = new Set<string>([layerId]);
   let current: Layer | undefined = page.layers[layerId];
-  while (current?.parentId) {
+  while (current?.parentId && !visited.has(current.parentId)) {
+    visited.add(current.parentId);
     depth++;
     current = page.layers[current.parentId];
   }

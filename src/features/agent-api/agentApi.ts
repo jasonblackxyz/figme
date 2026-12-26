@@ -36,6 +36,12 @@ import {
   getPageCanvasSizeInfo,
   getVisiblePageContentBounds,
 } from '@primitives/document-model/canvasSize.ts';
+import {
+  assertSafeGridDimensions,
+  MAX_GRID_CELLS,
+  MAX_GRID_COLS,
+  MAX_GRID_ROWS,
+} from '@primitives/document-model/serialization.ts';
 import { exportAsJson, exportAsMarkdown } from '@features/export/exporters.ts';
 import {
   exportDesignPackageAsJson,
@@ -282,11 +288,91 @@ function inferRuntimeSemantics(options?: RuntimeInferenceOptions) {
   return result.diagnostics;
 }
 
+const MAX_LAYER_COORD = 10_000;
+
 function assertPositiveInteger(value: number, field: 'cols' | 'rows'): number {
   if (!Number.isInteger(value) || value <= 0) {
     throw new Error(`FIGMII.setPageCanvasSize: "${field}" must be a positive integer.`);
   }
   return value;
+}
+
+function assertSafeLayerRect(rect: GridRect, caller: string): void {
+  if (
+    typeof rect !== 'object'
+    || rect === null
+    || typeof rect.col !== 'number'
+    || typeof rect.row !== 'number'
+    || typeof rect.width !== 'number'
+    || typeof rect.height !== 'number'
+    || !Number.isFinite(rect.col)
+    || !Number.isFinite(rect.row)
+    || !Number.isFinite(rect.width)
+    || !Number.isFinite(rect.height)
+  ) {
+    throw new Error(`${caller}: rect must have finite col, row, width, and height.`);
+  }
+  if (Math.abs(rect.col) > MAX_LAYER_COORD || Math.abs(rect.row) > MAX_LAYER_COORD) {
+    throw new Error(`${caller}: layer coordinates (${rect.col}, ${rect.row}) exceed safe bounds.`);
+  }
+  if (rect.width < 0 || rect.height < 0 || rect.width > MAX_GRID_COLS || rect.height > MAX_GRID_ROWS) {
+    throw new Error(`${caller}: layer size ${rect.width}x${rect.height} is out of bounds (max ${MAX_GRID_COLS}x${MAX_GRID_ROWS}).`);
+  }
+  if (rect.width * rect.height > MAX_GRID_CELLS) {
+    throw new Error(`${caller}: layer area ${rect.width * rect.height} exceeds maximum ${MAX_GRID_CELLS} cells.`);
+  }
+}
+
+function assertNoHierarchyCycle(page: FIGMIIPage, layerId: string, updates: Partial<Layer>): void {
+  const existing = page.layers[layerId];
+  if (!existing) return;
+
+  const nextParentId = 'parentId' in updates ? updates.parentId : existing.parentId;
+  const nextChildren = 'children' in updates ? updates.children : existing.children;
+
+  // Check ancestor chain from nextParentId
+  if (nextParentId !== undefined) {
+    if (nextParentId === layerId) {
+      throw new Error(`FIGMII.updateLayer: layer "${layerId}" cannot be its own parent.`);
+    }
+    const seen = new Set<string>([layerId]);
+    let cursor: string | undefined = nextParentId;
+    while (cursor) {
+      if (seen.has(cursor)) {
+        throw new Error(`FIGMII.updateLayer: setting parentId "${nextParentId}" on "${layerId}" creates a cycle.`);
+      }
+      seen.add(cursor);
+      cursor = page.layers[cursor]?.parentId;
+    }
+  }
+
+  // Collect all ancestors of layerId (including layerId itself)
+  const ancestors = new Set<string>([layerId]);
+  let ancestorCursor: string | undefined = nextParentId;
+  while (ancestorCursor && !ancestors.has(ancestorCursor)) {
+    ancestors.add(ancestorCursor);
+    ancestorCursor = page.layers[ancestorCursor]?.parentId;
+  }
+
+  // Walk descendants from nextChildren and reject any cycle back to layerId or its ancestors
+  if (nextChildren && nextChildren.length > 0) {
+    const visited = new Set<string>();
+    const stack = [...nextChildren];
+    while (stack.length > 0) {
+      const childId = stack.pop()!;
+      if (ancestors.has(childId)) {
+        throw new Error(`FIGMII.updateLayer: children of "${layerId}" would create a cycle via "${childId}".`);
+      }
+      if (visited.has(childId)) continue;
+      visited.add(childId);
+      const childLayer = page.layers[childId];
+      if (childLayer?.children) {
+        for (const grandChild of childLayer.children) {
+          stack.push(grandChild);
+        }
+      }
+    }
+  }
 }
 
 function defaultPropsForKind(kind: LayerKind): LayerProperties {
@@ -447,6 +533,7 @@ export function buildApi() {
     setPageCanvasSize(spec: { cols: number; rows: number; pageId?: string; allowClip?: boolean }) {
       const cols = assertPositiveInteger(spec.cols, 'cols');
       const rows = assertPositiveInteger(spec.rows, 'rows');
+      assertSafeGridDimensions(cols, rows, 'FIGMII.setPageCanvasSize');
       const page = getPageById(spec.pageId);
       const doc = getCurrentDocument();
       if (!page) {
@@ -554,6 +641,7 @@ export function buildApi() {
           `FIGMII.addLayer: invalid kind "${String(k)}". Valid values: ${LAYER_KINDS.join(', ')}`,
         );
       }
+      assertSafeLayerRect(r, 'FIGMII.addLayer');
       if (readInterfaceMode() === 'ai' && AI_DISALLOWED_LAYER_KINDS.has(k)) {
         throw new Error(
           `FIGMII.addLayer: "${k}" is unavailable in AI mode. Use FIGMII.paint() for freeform design, ` +
@@ -596,6 +684,12 @@ export function buildApi() {
         throw new Error(
           `FIGMII.updateLayer: invalid kind "${String(updates.kind)}". Valid values: ${LAYER_KINDS.join(', ')}`,
         );
+      }
+      if ('rect' in updates && updates.rect !== undefined) {
+        assertSafeLayerRect(updates.rect, 'FIGMII.updateLayer');
+      }
+      if (page && ('parentId' in updates || 'children' in updates)) {
+        assertNoHierarchyCycle(page, id, updates);
       }
       // Warn on invalid styleKey but don't throw — agents primarily use customColors now
       if ('styleKey' in updates && !STYLE_KEYS.includes(updates.styleKey as StyleKey)) {
@@ -820,12 +914,12 @@ export function buildApi() {
       },
       toDesignPackage(options?: { includeRenderOracle?: boolean }): string {
         const doc = getCurrentDocument();
-        console.log('FIGME_EXPORT', { format: 'design-package', timestamp: Date.now() });
+        console.log('FIGMII_EXPORT', { format: 'design-package', timestamp: Date.now() });
         return exportDesignPackageAsJson(doc, options);
       },
       toSemantics(): string {
         const doc = getCurrentDocument();
-        console.log('FIGME_EXPORT', { format: 'semantics', timestamp: Date.now() });
+        console.log('FIGMII_EXPORT', { format: 'semantics', timestamp: Date.now() });
         return exportRuntimeSemanticsAsJson(doc);
       },
       /** Returns the rendered ASCII characters for the active (or specified) page as a plain string. */

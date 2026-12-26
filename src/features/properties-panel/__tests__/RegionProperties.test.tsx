@@ -74,6 +74,21 @@ describe('RegionProperties section', () => {
     expect(useDocumentStore.getState().document.pages[0]!.regions?.r1).toBeUndefined();
     expect(useUiStore.getState().selectedRegionId).toBeNull();
   });
+
+  it('allows typing hyphenated Semantic IDs and commits slug on blur/Enter', () => {
+    render(<PropertiesPanel />);
+    const idInput = document.querySelector('[data-property="semanticId"]') as HTMLInputElement;
+
+    fireEvent.change(idInput, { target: { value: 'search-' } });
+    expect(idInput.value).toBe('search-');
+
+    fireEvent.change(idInput, { target: { value: 'search-input' } });
+    expect(idInput.value).toBe('search-input');
+
+    fireEvent.blur(idInput);
+    const region = useDocumentStore.getState().document.pages[0]!.regions!['r1'];
+    expect(region?.semanticId).toBe('search-input');
+  });
 });
 
 describe('PageRuntimeProperties section', () => {

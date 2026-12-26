@@ -3,8 +3,29 @@ import type { FIGMIIPage } from '@primitives/document-model/types.ts';
 import type { Palette } from '@primitives/style-system/types.ts';
 import { flattenLayerOrder } from '@primitives/document-model/hierarchy.ts';
 
+function normalizeHexDigits(value: string): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'transparent') return null;
+  const raw = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+  if (/^[0-9a-fA-F]{6}$/.test(raw)) {
+    return raw.toLowerCase();
+  }
+  if (/^[0-9a-fA-F]{3}$/.test(raw)) {
+    return (
+      raw[0]! + raw[0]! +
+      raw[1]! + raw[1]! +
+      raw[2]! + raw[2]!
+    ).toLowerCase();
+  }
+  return null;
+}
+
 export function hexToRgb(hex: string): RGB {
-  const h = hex.replace('#', '');
+  const h = normalizeHexDigits(hex);
+  if (!h) {
+    return { r: 0, g: 0, b: 0 };
+  }
   return {
     r: parseInt(h.slice(0, 2), 16),
     g: parseInt(h.slice(2, 4), 16),
@@ -12,17 +33,22 @@ export function hexToRgb(hex: string): RGB {
   };
 }
 
+function clampChannel(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round(Math.max(0, Math.min(255, value)));
+}
+
 export function rgbToHex(rgb: RGB): string {
-  const r = Math.round(Math.max(0, Math.min(255, rgb.r)));
-  const g = Math.round(Math.max(0, Math.min(255, rgb.g)));
-  const b = Math.round(Math.max(0, Math.min(255, rgb.b)));
+  const r = clampChannel(rgb.r);
+  const g = clampChannel(rgb.g);
+  const b = clampChannel(rgb.b);
   return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
 }
 
 export function rgbToHsv(rgb: RGB): HSV {
-  const r = rgb.r / 255;
-  const g = rgb.g / 255;
-  const b = rgb.b / 255;
+  const r = clampChannel(rgb.r) / 255;
+  const g = clampChannel(rgb.g) / 255;
+  const b = clampChannel(rgb.b) / 255;
   const max = Math.max(r, g, b);
   const min = Math.min(r, g, b);
   const d = max - min;
@@ -40,7 +66,9 @@ export function rgbToHsv(rgb: RGB): HSV {
 }
 
 export function hsvToRgb(hsv: HSV): RGB {
-  const { h, s, v } = hsv;
+  const h = Number.isFinite(hsv.h) ? ((hsv.h % 360) + 360) % 360 : 0;
+  const s = Number.isFinite(hsv.s) ? Math.max(0, Math.min(1, hsv.s)) : 0;
+  const v = Number.isFinite(hsv.v) ? Math.max(0, Math.min(1, hsv.v)) : 0;
   const c = v * s;
   const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
   const m = v - c;
@@ -78,11 +106,18 @@ export function isValidHex(value: string): boolean {
  */
 export function extractDocumentColors(page: FIGMIIPage, palette: Palette): string[] {
   const colors = new Set<string>();
+  const addColor = (raw: string | undefined) => {
+    if (!raw) return;
+    const normalized = normalizeHexDigits(raw);
+    if (normalized) {
+      colors.add(`#${normalized}`);
+    }
+  };
 
   // Page-level cell overrides
   if (page.cellColorOverrides) {
     for (const hex of Object.values(page.cellColorOverrides)) {
-      colors.add(hex.toLowerCase());
+      addColor(hex);
     }
   }
 
@@ -90,22 +125,22 @@ export function extractDocumentColors(page: FIGMIIPage, palette: Palette): strin
     const layer = page.layers[layerId];
     if (!layer) continue;
 
-    const styleDef = palette[layer.styleKey];
+    const styleDef = Object.hasOwn(palette, layer.styleKey) ? palette[layer.styleKey] : undefined;
     if (styleDef) {
-      colors.add(styleDef.color.toLowerCase());
-      colors.add(styleDef.bg.toLowerCase());
+      addColor(styleDef.color);
+      addColor(styleDef.bg);
     }
 
     if (layer.customColors?.color) {
-      colors.add(layer.customColors.color.toLowerCase());
+      addColor(layer.customColors.color);
     }
     if (layer.customColors?.bg) {
-      colors.add(layer.customColors.bg.toLowerCase());
+      addColor(layer.customColors.bg);
     }
 
     if (layer.cellColorOverrides) {
       for (const hex of Object.values(layer.cellColorOverrides)) {
-        colors.add(hex.toLowerCase());
+        addColor(hex);
       }
     }
   }

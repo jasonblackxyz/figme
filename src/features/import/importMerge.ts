@@ -22,13 +22,15 @@ export function mergeImportedDocuments(
 
   for (const importedDoc of importedDocs) {
     const clonedDoc = cloneValue(importedDoc);
-    const layerIdMap = new Map<string, string>();
 
-    for (const page of clonedDoc.pages) {
+    // Scope layer ID remapping per page so duplicate layer IDs on different pages never collide
+    const pageLayerIdMaps = clonedDoc.pages.map((page) => {
+      const pageMap = new Map<string, string>();
       for (const layerId of Object.keys(page.layers)) {
-        layerIdMap.set(layerId, createUniqueId('layer_import', usedLayerIds, counters, 'layer'));
+        pageMap.set(layerId, createUniqueId('layer_import', usedLayerIds, counters, 'layer'));
       }
-    }
+      return pageMap;
+    });
 
     const componentIdMap = new Map<string, string>();
     for (const componentId of Object.keys(clonedDoc.components)) {
@@ -38,13 +40,20 @@ export function mergeImportedDocuments(
       );
     }
 
-    const remappedPages = clonedDoc.pages.map((page) =>
-      remapImportedPage(page, layerIdMap, componentIdMap, usedPageIds, usedPageNames, counters),
+    const remappedPages = clonedDoc.pages.map((page, pageIndex) =>
+      remapImportedPage(
+        page,
+        pageLayerIdMaps[pageIndex]!,
+        componentIdMap,
+        usedPageIds,
+        usedPageNames,
+        counters,
+      ),
     );
     const remappedComponents = remapImportedComponents(
       clonedDoc.components,
       componentIdMap,
-      layerIdMap,
+      pageLayerIdMaps,
     );
 
     if (!firstImportedPageId && remappedPages[0]) {
@@ -53,6 +62,7 @@ export function mergeImportedDocuments(
 
     nextDoc.pages = [...nextDoc.pages, ...remappedPages];
     nextDoc.components = { ...nextDoc.components, ...remappedComponents };
+    nextDoc.runtime = mergeRuntimeMetadata(nextDoc.runtime, clonedDoc.runtime);
   }
 
   if (firstImportedPageId) {
@@ -60,6 +70,43 @@ export function mergeImportedDocuments(
   }
 
   return nextDoc;
+}
+
+function mergeRuntimeMetadata(
+  current: FIGMIIDocument['runtime'],
+  imported: FIGMIIDocument['runtime'],
+): FIGMIIDocument['runtime'] {
+  if (!imported) return current;
+  if (!current) return cloneValue(imported);
+
+  const mergedTokens = {
+    ...(imported.tokens ?? {}),
+    ...(current.tokens ?? {}),
+  };
+
+  const mergedSourceRefs = Array.from(new Set([
+    ...(current.sourceRefs ?? current.manifest?.sourceRefs ?? []),
+    ...(imported.sourceRefs ?? imported.manifest?.sourceRefs ?? []),
+  ]));
+
+  const currentManifest = current.manifest ?? {};
+  const importedManifest = imported.manifest ?? {};
+  const definedCurrentManifest = Object.fromEntries(
+    Object.entries(currentManifest).filter(([, value]) => value !== undefined && value !== ''),
+  );
+  const mergedManifest = {
+    ...importedManifest,
+    ...definedCurrentManifest,
+    ...(mergedSourceRefs.length > 0 ? { sourceRefs: mergedSourceRefs } : {}),
+  };
+
+  return {
+    ...imported,
+    ...current,
+    manifest: mergedManifest,
+    tokens: mergedTokens,
+    ...(mergedSourceRefs.length > 0 ? { sourceRefs: mergedSourceRefs } : {}),
+  };
 }
 
 function remapImportedPage(
@@ -133,18 +180,24 @@ function remapLayerProperties(
 function remapImportedComponents(
   components: Record<string, ComponentDef>,
   componentIdMap: Map<string, string>,
-  layerIdMap: Map<string, string>,
+  pageLayerIdMaps: Map<string, string>[],
 ): Record<string, ComponentDef> {
   const nextComponents: Record<string, ComponentDef> = {};
+
+  const resolveLayerId = (oldLayerId: string): string => {
+    for (const pageMap of pageLayerIdMaps) {
+      const mapped = pageMap.get(oldLayerId);
+      if (mapped !== undefined) return mapped;
+    }
+    return oldLayerId;
+  };
 
   for (const [componentId, component] of Object.entries(components)) {
     const nextComponentId = componentIdMap.get(componentId) ?? componentId;
     nextComponents[nextComponentId] = {
       ...component,
       id: nextComponentId,
-      sourceLayerIds: component.sourceLayerIds.map(
-        (layerId) => layerIdMap.get(layerId) ?? layerId,
-      ),
+      sourceLayerIds: component.sourceLayerIds.map(resolveLayerId),
     };
   }
 

@@ -33,6 +33,29 @@ function colorLabel(kind: LayerKind): string {
   }
 }
 
+function applyLayerColorPatch(
+  layerId: string,
+  patch: { color?: string; bg?: string },
+  options?: { skipUndo?: boolean },
+) {
+  const docStore = useDocumentStore.getState();
+  const doc = docStore.document;
+  const page = doc.pages.find(p => p.id === doc.activePageId);
+  if (!page) return;
+  const existing = page.layers[layerId];
+  if (!existing) return;
+  const nextColors = { ...existing.customColors, ...patch };
+  if (options?.skipUndo) {
+    const updatedPage = updateLayer(page, layerId, { customColors: nextColors });
+    docStore.setDocument({
+      ...doc,
+      pages: doc.pages.map(p => p.id === page.id ? updatedPage : p),
+    });
+    return;
+  }
+  docStore.updateLayerColors(layerId, nextColors);
+}
+
 export function CommonProperties({ layer }: Props) {
   const doc = useDocumentStore(s => s.document);
   const updateLayerColors = useDocumentStore(s => s.updateLayerColors);
@@ -116,7 +139,9 @@ export function CommonProperties({ layer }: Props) {
           label={colorLabel(layer.kind)}
           color={fgColor}
           pickerId={`fg-${layer.id}`}
-          onChange={(hex) => updateLayerColors(layer.id, { ...layer.customColors, color: hex })}
+          onChange={(hex: string, options?: { skipUndo?: boolean }) =>
+            applyLayerColorPatch(layer.id, { color: hex }, options)
+          }
           onReset={() => {
             const cc = layer.customColors;
             updateLayerColors(layer.id, cc?.bg ? { bg: cc.bg } : undefined);
@@ -127,7 +152,9 @@ export function CommonProperties({ layer }: Props) {
           label="Background"
           color={bgColor}
           pickerId={`bg-${layer.id}`}
-          onChange={(hex) => updateLayerColors(layer.id, { ...layer.customColors, bg: hex })}
+          onChange={(hex: string, options?: { skipUndo?: boolean }) =>
+            applyLayerColorPatch(layer.id, { bg: hex }, options)
+          }
           onReset={() => {
             const cc = layer.customColors;
             updateLayerColors(layer.id, cc?.color ? { color: cc.color } : undefined);

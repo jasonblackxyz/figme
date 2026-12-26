@@ -12,6 +12,12 @@ import type {
 } from '@primitives/document-model/types.ts';
 import type { StyleKey } from '@primitives/style-system/types.ts';
 import { createEmptyDocument, createEmptyPage } from '@primitives/document-model/operations.ts';
+import {
+  assertSafeGridDimensions,
+  MAX_GRID_CELLS,
+  MAX_GRID_COLS,
+  MAX_GRID_ROWS,
+} from '@primitives/document-model/serialization.ts';
 
 /**
  * Import a Figmii-exported Markdown spec back into a FIGMIIDocument.
@@ -25,6 +31,9 @@ export function importMarkdown(md: string): FIGMIIDocument {
 
   const name = extractDocName(lines);
   const gridDims = extractGridDimensions(lines);
+  if (gridDims) {
+    assertSafeGridDimensions(gridDims.cols, gridDims.rows, 'Markdown import grid');
+  }
 
   const doc = createEmptyDocument(
     name,
@@ -64,7 +73,7 @@ function extractDocName(lines: string[]): string {
 
 function extractGridDimensions(lines: string[]): { cols: number; rows: number } | null {
   for (const line of lines) {
-    const match = line.match(/\*\*Grid:\*\*\s*(\d+)\s*x\s*(\d+)/i);
+    const match = line.match(/\*\*(?:Default\s+)?Grid:\*\*\s*(\d+)\s*x\s*(\d+)/i);
     if (match) {
       return { cols: parseInt(match[1]!, 10), rows: parseInt(match[2]!, 10) };
     }
@@ -75,6 +84,7 @@ function extractGridDimensions(lines: string[]): { cols: number; rows: number } 
 function parsePages(lines: string[]): FIGMIIPage[] {
   const pages: FIGMIIPage[] = [];
   let currentPageName: string | null = null;
+  let currentPageOverride: { cols: number; rows: number } | null = null;
   let tableRows: string[] = [];
   let headerSeen = false;
   let idCounter = 0;
@@ -89,10 +99,21 @@ function parsePages(lines: string[]): FIGMIIPage[] {
         layerMap[layer.id] = layer;
         layerOrder.push(layer.id);
       }
-      pages.push({ ...page, layers: layerMap, layerOrder });
+      pages.push({
+        ...page,
+        layers: layerMap,
+        layerOrder,
+        ...(currentPageOverride
+          ? {
+              canvasColsOverride: currentPageOverride.cols,
+              canvasRowsOverride: currentPageOverride.rows,
+            }
+          : {}),
+      });
     }
     tableRows = [];
     headerSeen = false;
+    currentPageOverride = null;
   };
 
   for (const line of lines) {
@@ -101,6 +122,17 @@ function parsePages(lines: string[]): FIGMIIPage[] {
       flushPage();
       currentPageName = pageMatch[1]!.trim();
       continue;
+    }
+
+    if (currentPageName !== null && !headerSeen) {
+      const canvasMatch = line.match(/\*\*Canvas:\*\*\s*(\d+)\s*x\s*(\d+)\s*cells\s*\(custom\)/i);
+      if (canvasMatch) {
+        const cols = parseInt(canvasMatch[1]!, 10);
+        const rows = parseInt(canvasMatch[2]!, 10);
+        assertSafeGridDimensions(cols, rows, `Markdown import page "${currentPageName}"`);
+        currentPageOverride = { cols, rows };
+        continue;
+      }
     }
 
     // Skip table header and separator rows
@@ -138,6 +170,19 @@ function parseTableRows(rows: string[], nextId: () => number): Layer[] {
     const kind = kindStr as LayerKind;
     const [col, rowNum] = posStr.split(',').map(Number) as [number, number];
     const [width, height] = sizeStr.split('x').map(Number) as [number, number];
+    if (
+      !Number.isFinite(col)
+      || !Number.isFinite(rowNum)
+      || !Number.isFinite(width)
+      || !Number.isFinite(height)
+      || width < 0
+      || height < 0
+      || width > MAX_GRID_COLS
+      || height > MAX_GRID_ROWS
+      || width * height > MAX_GRID_CELLS
+    ) {
+      continue;
+    }
     const visible = visStr.toLowerCase() === 'yes';
 
     const properties = defaultPropertiesForKind(kind, styleKey);

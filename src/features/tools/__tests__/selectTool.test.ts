@@ -1,7 +1,7 @@
 import { selectTool } from '@features/tools/selectTool.ts';
 import { useDocumentStore } from '@stores/documentStore.ts';
 import { useUiStore } from '@stores/uiStore.ts';
-import { addLayer } from '@primitives/document-model/operations.ts';
+import { addLayer, groupLayers } from '@primitives/document-model/operations.ts';
 import type { BorderBoxProperties, TextBlockProperties } from '@primitives/document-model/types.ts';
 
 function makePointerEvent(overrides: Partial<PointerEvent> = {}): PointerEvent {
@@ -201,6 +201,70 @@ describe('selectTool', () => {
       addTextBlock(40, 40, true);
       selectTool.onDoubleClick!({ col: 42, row: 42 }, makeMouseEvent());
       expect(useUiStore.getState().editingLayerId).toBeNull();
+    });
+  });
+
+  describe('drag undo, group movement, shift-deselect & shift-marquee', () => {
+    it('does not push undo on a simple click without dragging', () => {
+      selectTool.onPointerDown({ col: 5, row: 5 }, makePointerEvent());
+      selectTool.onPointerUp({ col: 5, row: 5 }, makePointerEvent());
+      expect(useDocumentStore.getState().undoStack).toHaveLength(0);
+    });
+
+    it('pushes undo once on drag and moves group descendants recursively', () => {
+      const doc = useDocumentStore.getState().document;
+      const page = doc.pages[0]!;
+      const layerIds = page.layerOrder.filter((id) => !page.layers[id]?.isBackground);
+      const groupedPage = groupLayers(page, layerIds, 'MyGroup');
+      const groupId = groupedPage.layerOrder.find((id) => groupedPage.layers[id]?.name === 'MyGroup')!;
+      useDocumentStore.setState({
+        document: { ...doc, pages: [groupedPage] },
+        undoStack: [],
+      });
+      useUiStore.setState({ selectedLayerIds: [groupId] });
+
+      // Drag while clicking Box A (inside group — add group selection)
+      selectTool.onPointerDown({ col: 5, row: 5 }, makePointerEvent({ shiftKey: true }));
+      selectTool.onPointerMove({ col: 7, row: 8 }, makePointerEvent());
+      selectTool.onPointerMove({ col: 7, row: 8 }, makePointerEvent());
+      selectTool.onPointerUp({ col: 7, row: 8 }, makePointerEvent());
+
+      expect(useDocumentStore.getState().undoStack).toHaveLength(1);
+      const nextPage = useDocumentStore.getState().document.pages[0]!;
+      expect(nextPage.layers[groupId]!.rect.col).toBe(7);
+      expect(nextPage.layers[layerIds[0]!]!.rect.col).toBe(7);
+      expect(nextPage.layers[layerIds[1]!]!.rect.col).toBe(10);
+    });
+
+    it('Shift+click deselect does not drag remaining layers or push undo', () => {
+      selectTool.onPointerDown({ col: 5, row: 5 }, makePointerEvent());
+      selectTool.onPointerUp({ col: 5, row: 5 }, makePointerEvent());
+      selectTool.onPointerDown({ col: 17, row: 10 }, makePointerEvent({ shiftKey: true }));
+      selectTool.onPointerUp({ col: 17, row: 10 }, makePointerEvent({ shiftKey: true }));
+
+      // Shift+click Box A to deselect, then move mouse before pointerUp
+      selectTool.onPointerDown({ col: 5, row: 5 }, makePointerEvent({ shiftKey: true }));
+      selectTool.onPointerMove({ col: 10, row: 10 }, makePointerEvent({ shiftKey: true }));
+      selectTool.onPointerUp({ col: 10, row: 10 }, makePointerEvent({ shiftKey: true }));
+
+      expect(useDocumentStore.getState().undoStack).toHaveLength(0);
+      expect(useUiStore.getState().selectedLayerIds).toHaveLength(1);
+    });
+
+    it('Shift+marquee unions newly enclosed layers with existing selection', () => {
+      // Select Box A first
+      selectTool.onPointerDown({ col: 5, row: 5 }, makePointerEvent());
+      selectTool.onPointerUp({ col: 5, row: 5 }, makePointerEvent());
+      const boxAId = useUiStore.getState().selectedLayerIds[0]!;
+
+      // Shift+marquee over Box B only (cols 16..19, rows 9..12)
+      selectTool.onPointerDown({ col: 16, row: 9 }, makePointerEvent({ shiftKey: true }));
+      selectTool.onPointerMove({ col: 19, row: 12 }, makePointerEvent({ shiftKey: true }));
+      selectTool.onPointerUp({ col: 19, row: 12 }, makePointerEvent({ shiftKey: true }));
+
+      const selected = useUiStore.getState().selectedLayerIds;
+      expect(selected).toContain(boxAId);
+      expect(selected).toHaveLength(2);
     });
   });
 });

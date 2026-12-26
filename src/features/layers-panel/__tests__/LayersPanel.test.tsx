@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { LayersPanel } from '@features/layers-panel/LayersPanel.tsx';
 import { useDocumentStore } from '@stores/documentStore.ts';
 import { useUiStore } from '@stores/uiStore.ts';
@@ -125,5 +125,22 @@ describe('LayersPanel', () => {
     render(<LayersPanel />);
     const panel = document.querySelector('[data-component="layers-panel"]');
     expect(panel).toBeInTheDocument();
+  });
+
+  it('makes layer rows keyboard-focusable with Enter/Space selection and aria-pressed on toggles', () => {
+    const { page } = setupDocWithLayers();
+    render(<LayersPanel />);
+
+    const topItem = screen.getAllByRole('treeitem')[0]!;
+    const row = topItem.firstElementChild as HTMLElement;
+    expect(row).toHaveAttribute('tabindex', '0');
+
+    fireEvent.keyDown(row, { key: 'Enter' });
+    expect(useUiStore.getState().selectedLayerIds).toEqual([page.layerOrder[2]]);
+
+    const visToggle = topItem.querySelector('[data-action="toggle-visibility"]')!;
+    const lockToggle = topItem.querySelector('[data-action="toggle-lock"]')!;
+    expect(visToggle).toHaveAttribute('aria-pressed', 'true');
+    expect(lockToggle).toHaveAttribute('aria-pressed', 'false');
   });
 });

@@ -92,4 +92,18 @@ describe('drawTool', () => {
     afterStroke.undo();
     expect(useDocumentStore.getState().document.pages[0]!.cellColorOverrides).toBeUndefined();
   });
+
+  it('clamps painted cells to canvas bounds [0, cols) x [0, rows)', () => {
+    useUiStore.setState({ brushSize: 3 });
+    drawTool.onPointerDown({ col: 0, row: 0 }, makePointerEvent());
+    drawTool.onPointerMove({ col: 0, row: 0 }, makePointerEvent());
+    drawTool.onPointerUp({ col: 0, row: 0 }, makePointerEvent());
+
+    const overrides = useDocumentStore.getState().document.pages[0]!.cellColorOverrides ?? {};
+    expect(overrides['-1,-1']).toBeUndefined();
+    expect(overrides['-1,0']).toBeUndefined();
+    expect(overrides['0,-1']).toBeUndefined();
+    expect(overrides['0,0']).toBe('#123456');
+    expect(overrides['1,1']).toBe('#123456');
+  });
 });

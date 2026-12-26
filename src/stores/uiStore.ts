@@ -95,6 +95,8 @@ interface UiState {
   collapsedGroupIds: string[];
   toggleGroupCollapsed: (id: string) => void;
   isGroupCollapsed: (id: string) => boolean;
+  persistenceWarning: string | null;
+  setPersistenceWarning: (warning: string | null) => void;
 }
 
 export const useUiStore = create<UiState>((set, get) => ({
@@ -237,4 +239,6 @@ export const useUiStore = create<UiState>((set, get) => ({
         : [...s.collapsedGroupIds, id],
     })),
   isGroupCollapsed: (id: string) => get().collapsedGroupIds.includes(id),
+  persistenceWarning: null,
+  setPersistenceWarning: (warning: string | null) => set({ persistenceWarning: warning }),
 }));

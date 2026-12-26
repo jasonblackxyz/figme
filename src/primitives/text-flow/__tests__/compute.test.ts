@@ -193,4 +193,39 @@ describe('computeTextFlow', () => {
     const boldSegment = allSegments.find(s => s.styleKey === 'textBold')
     expect(boldSegment).toBeDefined()
   })
+
+  it('handles fractional widths and out-of-range kerning without infinite loops', () => {
+    const fractional = computeTextFlow(makeConfig({
+      content: 'Hello',
+      boundingRect: { col: 0, row: 0, width: 0.5, height: 5 },
+    }))
+    expect(fractional.lines).toEqual([])
+
+    const clamped = computeTextFlow(makeConfig({
+      content: 'Hi',
+      boundingRect: { col: 0, row: 0, width: 1.9, height: 5 },
+      kerning: 99 as unknown as 2,
+    }))
+    expect(clamped.lines.length).toBe(2)
+  })
+
+  it('trims trailing spaces on wrapped lines before center/right alignment', () => {
+    const result = computeTextFlow(makeConfig({
+      content: 'Hello world',
+      alignment: 'right',
+      boundingRect: { col: 0, row: 0, width: 7, height: 4 },
+    }))
+    // "Hello" (5 chars) right-aligned in width 7 starts at col 2 (not col 1 from trailing space)
+    expect(result.lines[0]!.segments[0]!.text).toBe('Hello')
+    expect(result.lines[0]!.segments[0]!.col).toBe(2)
+  })
+
+  it('handles astral Unicode codepoints safely during wrap and kerning', () => {
+    const result = computeTextFlow(makeConfig({
+      content: '🚀🔥',
+      kerning: 1,
+      boundingRect: { col: 0, row: 0, width: 10, height: 2 },
+    }))
+    expect(result.lines[0]!.segments[0]!.text).toBe('🚀 🔥')
+  })
 })

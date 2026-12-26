@@ -8,10 +8,28 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+const MAX_MEASUREMENT_CACHE_SIZE = 64;
+
 /** Cache measured cell dimensions by font family, size, and line height. */
 const measuredCellCache = new Map<string, { cellWidth: number; cellHeight: number }>();
 /** Cache effective grid configs so unrelated viewport updates keep selector identity stable. */
 const effectiveGridConfigCache = new Map<string, GridConfig>();
+
+function setCappedCache<K, V>(cache: Map<K, V>, key: K, value: V): void {
+  if (cache.size >= MAX_MEASUREMENT_CACHE_SIZE && !cache.has(key)) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey);
+    }
+  }
+  cache.set(key, value);
+}
+
+/** Clear cached font/cell measurements (e.g. after web fonts finish loading). */
+export function clearViewportMeasurementCaches(): void {
+  measuredCellCache.clear();
+  effectiveGridConfigCache.clear();
+}
 
 /**
  * Pure function: compute zoom + centered pan so the artboard fits the viewport.
@@ -145,7 +163,14 @@ export const useViewportStore = create<ViewportState>((set, get) => ({
     }
   },
 
-  setCursorGridPos: (pos: { col: number; row: number } | null) => set({ cursorGridPos: pos }),
+  setCursorGridPos: (pos: { col: number; row: number } | null) => {
+    const current = get().cursorGridPos;
+    if (pos === null && current === null) return;
+    if (pos !== null && current !== null && pos.col === current.col && pos.row === current.row) {
+      return;
+    }
+    set({ cursorGridPos: pos });
+  },
 
   zoomAtPoint: (delta: number, clientX: number, clientY: number, canvasRect: DOMRect) => {
     const oldZoom = get().zoom;
@@ -173,7 +198,7 @@ export const useViewportStore = create<ViewportState>((set, get) => ({
         effectiveFontSize,
         base.lineHeight,
       );
-      measuredCellCache.set(measurementCacheKey, measured);
+      setCappedCache(measuredCellCache, measurementCacheKey, measured);
     }
 
     const pageCanvas = page ? getPageCanvasSizeInfo(page, base) : null;
@@ -198,7 +223,19 @@ export const useViewportStore = create<ViewportState>((set, get) => ({
       canvasCols: effectiveCols,
       canvasRows: effectiveRows,
     };
-    effectiveGridConfigCache.set(effectiveConfigCacheKey, config);
+    setCappedCache(effectiveGridConfigCache, effectiveConfigCacheKey, config);
     return config;
   },
 }));
+
+if (typeof document !== 'undefined' && document.fonts?.ready) {
+  document.fonts.ready
+    .then(() => {
+      clearViewportMeasurementCaches();
+      const state = useViewportStore.getState();
+      if (state.autoFitEnabled && state.viewportWidth > 0 && state.viewportHeight > 0) {
+        state.applyAutoFit();
+      }
+    })
+    .catch(() => {});
+}

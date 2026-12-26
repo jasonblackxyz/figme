@@ -18,9 +18,16 @@ import { createDefaultGridConfig } from '@primitives/grid-engine/measurement.ts'
 import { createEmptyRuntimeMetadata, normalizeRuntimeMetadata } from '@primitives/runtime-semantics/defaults.ts';
 
 let idCounter = 0;
-function generateId(): string {
+function generatePrefixedId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
   idCounter += 1;
-  return `layer_${Date.now()}_${idCounter}`;
+  return `${prefix}_${Date.now()}_${idCounter}`;
+}
+
+function generateId(): string {
+  return generatePrefixedId('layer');
 }
 
 /**
@@ -65,11 +72,12 @@ export function removeLayer(page: FIGMIIPage, layerId: string): FIGMIIPage {
 
   let result = { ...page, layers: { ...page.layers } };
 
-  // Collect IDs to remove (layer + all descendants if group)
+  // Collect IDs to remove (layer + all descendants if group), guarded against cycles
   const toRemove = new Set<string>([layerId]);
   if (layer.kind === 'group' && layer.children?.length) {
     const collectDescendants = (ids: string[]) => {
       for (const id of ids) {
+        if (toRemove.has(id)) continue;
         toRemove.add(id);
         const child = page.layers[id];
         if (child?.kind === 'group' && child.children?.length) {
@@ -294,7 +302,7 @@ export function createComponent(
   description: string,
   sourceLayerIds: string[],
 ): FIGMIIDocument {
-  const id = `comp_${Date.now()}_${++idCounter}`;
+  const id = generatePrefixedId('comp');
   const comp: ComponentDef = {
     id,
     name,
@@ -346,7 +354,7 @@ export function createEmptyDocument(
   const now = new Date().toISOString();
 
   return {
-    id: `doc_${Date.now()}`,
+    id: generatePrefixedId('doc'),
     name: name ?? 'Untitled',
     gridConfig: defaultGridConfig,
     palette: defaultPalette,
@@ -382,7 +390,7 @@ export function createEmptyPage(name?: string): FIGMIIPage {
   };
 
   return {
-    id: `page_${Date.now()}_${++idCounter}`,
+    id: generatePrefixedId('page'),
     name: name ?? 'Untitled Page',
     layers: { [bgId]: bgLayer },
     layerOrder: [bgId],
@@ -410,13 +418,23 @@ export function groupLayers(
   layerIds: string[],
   groupName?: string,
 ): FIGMIIPage {
-  if (layerIds.length === 0) return page;
+  // Deduplicate and protect Background / missing layers from being grouped
+  const validLayerIds: string[] = [];
+  const seenIds = new Set<string>();
+  for (const id of layerIds) {
+    if (seenIds.has(id)) continue;
+    const candidate = page.layers[id];
+    if (!candidate || candidate.isBackground) continue;
+    seenIds.add(id);
+    validLayerIds.push(id);
+  }
+  if (validLayerIds.length === 0) return page;
 
   const layers = { ...page.layers };
   let layerOrder = [...page.layerOrder];
 
   // Determine each layer's sibling list and remove from it
-  for (const id of layerIds) {
+  for (const id of validLayerIds) {
     const layer = layers[id];
     if (!layer) continue;
     if (layer.parentId) {
@@ -433,7 +451,7 @@ export function groupLayers(
   }
 
   // Compute bounding rect from children
-  const rects = layerIds
+  const rects = validLayerIds
     .map((id) => page.layers[id]?.rect)
     .filter((r): r is GridRect => r !== undefined);
   if (rects.length === 0) return page;
@@ -453,12 +471,12 @@ export function groupLayers(
     locked: false,
     opacity: 1,
     styleKey: 'bg',
-    children: layerIds,
+    children: validLayerIds,
     properties: {},
   };
 
   // Set parentId on children
-  for (const id of layerIds) {
+  for (const id of validLayerIds) {
     const child = layers[id];
     if (child) {
       layers[id] = { ...child, parentId: groupId };
@@ -469,7 +487,7 @@ export function groupLayers(
   const originalOrder = page.layerOrder;
   let insertIdx = layerOrder.length;
   for (let i = originalOrder.length - 1; i >= 0; i--) {
-    if (layerIds.includes(originalOrder[i]!)) {
+    if (validLayerIds.includes(originalOrder[i]!)) {
       // Find where the element _before_ this one ended up in the new order
       const beforeId = originalOrder.slice(0, i).reverse().find((id) => layerOrder.includes(id));
       insertIdx = beforeId ? layerOrder.indexOf(beforeId) + 1 : 0;
@@ -477,7 +495,9 @@ export function groupLayers(
     }
   }
 
-  layerOrder.splice(insertIdx, 0, groupId);
+  // Respect Background position at root
+  const minIdx = bgGuardIndex(page, layerOrder);
+  layerOrder.splice(Math.max(insertIdx, minIdx), 0, groupId);
   layers[groupId] = groupLayer;
 
   return { ...page, layers, layerOrder };
@@ -510,13 +530,21 @@ export function ungroupLayers(page: FIGMIIPage, groupId: string): FIGMIIPage {
     if (parent?.children) {
       const idx = parent.children.indexOf(groupId);
       const newChildren = [...parent.children];
-      newChildren.splice(idx, 1, ...children);
+      if (idx >= 0) {
+        newChildren.splice(idx, 1, ...children);
+      } else {
+        newChildren.push(...children);
+      }
       layers[group.parentId] = { ...parent, children: newChildren };
     }
   } else {
     const idx = page.layerOrder.indexOf(groupId);
     const newOrder = [...page.layerOrder];
-    newOrder.splice(idx, 1, ...children);
+    if (idx >= 0) {
+      newOrder.splice(idx, 1, ...children);
+    } else {
+      newOrder.push(...children);
+    }
     // Remove the group from layers, return with spliced order
     delete layers[groupId];
     return { ...page, layers, layerOrder: newOrder };
@@ -618,11 +646,16 @@ export function moveLayerToGroup(
   const layer = page.layers[layerId];
   if (!layer || layer.isBackground) return page;
 
-  // Prevent circular ref: target must not be a descendant of layerId
+  // Prevent circular ref and disallow moving into Background
   if (targetGroupId) {
+    const targetGroup = page.layers[targetGroupId];
+    if (!targetGroup || targetGroup.kind !== 'group' || targetGroup.isBackground) return page;
+
+    const visited = new Set<string>();
     let check: string | undefined = targetGroupId;
-    while (check) {
+    while (check && !visited.has(check)) {
       if (check === layerId) return page;
+      visited.add(check);
       check = page.layers[check]?.parentId;
     }
   }

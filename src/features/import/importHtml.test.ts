@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createEmptyDocument } from '@primitives/document-model/operations.ts';
 import { composePageBuffer } from '@primitives/stamp-system/composeBuffer.ts';
 import { renderGridToElements } from '@renderer/renderGrid.ts';
+import { exportAsHtml } from '@features/export/exporters.ts';
 import { importHtml } from './importHtml.ts';
 
 function makeHtml(rows: string[]): string {
@@ -94,5 +95,42 @@ describe('importHtml', () => {
       bg: bold.bg,
       fontWeight: bold.fontWeight,
     });
+  });
+
+  it('guards line-height: 0 against Infinity cellWidth and restores embedded runtime semantics', () => {
+    const zeroLineHeightHtml = `<!DOCTYPE html><html><head><title>Zero</title><style>body{font-size:14px;line-height:0;}.row{height:18.9px;}</style></head><body><div class="grid"><div class="row"><span style="color:#1a1a1a;background:transparent">Hi</span></div></div></body></html>`;
+    const zeroDoc = importHtml(zeroLineHeightHtml);
+    expect(Number.isFinite(zeroDoc.gridConfig.cellWidth)).toBe(true);
+    expect(zeroDoc.gridConfig.lineHeight).toBeGreaterThan(0);
+
+    // Round-trip embedded <script data-runtime-semantics>
+    const base = createEmptyDocument('Runtime HTML');
+    const page = base.pages[0]!;
+    const withRegion = {
+      ...base,
+      runtime: {
+        ...base.runtime,
+        manifest: { ...base.runtime?.manifest, family: 'circuit-family' },
+      },
+      pages: [{
+        ...page,
+        regions: {
+          'r-search': {
+            id: 'r-search',
+            semanticId: 'search-box',
+            componentKind: 'text-input' as const,
+            shape: { rect: { col: 1, row: 1, width: 12, height: 3 } },
+            bindings: [{ slot: 'value', path: 'search.query' }],
+          },
+        },
+        regionOrder: ['r-search'],
+      }],
+    };
+    const buffer = composePageBuffer(withRegion.pages[0]!, withRegion.gridConfig);
+    const html = exportAsHtml(withRegion, buffer, withRegion.gridConfig);
+    const reimported = importHtml(html);
+
+    expect(reimported.pages[0]?.regions?.['r-search']?.semanticId).toBe('search-box');
+    expect(reimported.runtime?.manifest?.family).toBe('circuit-family');
   });
 });

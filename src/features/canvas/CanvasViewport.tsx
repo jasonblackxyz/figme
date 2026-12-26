@@ -16,11 +16,36 @@ import { RuntimeAnnotationOverlay } from '@features/export-prep/RuntimeAnnotatio
 import { RegionOverlay } from '@features/region-labeling/RegionOverlay.tsx';
 import { CanvasChrome } from '@features/region-labeling/CanvasChrome.tsx';
 import { getToolHandler } from '@features/tools/toolRegistry.ts';
+import type { FIGMIIPage } from '@primitives/document-model/types.ts';
+import type { Palette } from '@primitives/style-system/types.ts';
 import styles from './CanvasViewport.module.css';
 
 export function CanvasViewport() {
+  const doc = useDocumentStore((s) => s.document);
+  const activePage = doc.pages.find((p) => p.id === doc.activePageId) ?? doc.pages[0];
+
+  if (!activePage) {
+    return <div className={styles.viewport} data-testid="canvas-viewport" />;
+  }
+
+  return <CanvasViewportContent activePage={activePage} palette={doc.palette} />;
+}
+
+interface CanvasViewportContentProps {
+  activePage: FIGMIIPage;
+  palette: Palette;
+}
+
+function CanvasViewportContent({ activePage, palette }: CanvasViewportContentProps) {
   const canvasRef = useRef<HTMLDivElement>(null);
-  const { onPointerDown, onPointerMove, onPointerUp, onDoubleClick, onWheel } = useCanvasInteraction(canvasRef);
+  const {
+    onPointerDown,
+    onPointerMove,
+    onPointerUp,
+    onPointerCancel,
+    onLostPointerCapture,
+    onDoubleClick,
+  } = useCanvasInteraction(canvasRef);
   useAutoFit(canvasRef);
 
   const panX = useViewportStore((s) => s.panX);
@@ -28,15 +53,12 @@ export function CanvasViewport() {
   const gridConfig = useViewportStore((s) => s.getEffectiveGridConfig());
   const zoom = useViewportStore((s) => s.zoom);
 
-  const doc = useDocumentStore((s) => s.document);
-  const activePage = doc.pages.find((p) => p.id === doc.activePageId) ?? doc.pages[0];
-
   const selectedLayerIds = useUiStore((s) => s.selectedLayerIds);
 
   const activeTool = useToolStore((s) => s.activeTool);
   const toolHandler = getToolHandler(activeTool);
 
-  const { buffer, colorOverrides } = useComposedBuffer(activePage!, gridConfig);
+  const { buffer, colorOverrides } = useComposedBuffer(activePage, gridConfig);
 
   return (
     <div
@@ -46,23 +68,22 @@ export function CanvasViewport() {
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
+      onLostPointerCapture={onLostPointerCapture}
       onDoubleClick={onDoubleClick}
-      onWheel={onWheel}
       data-testid="canvas-viewport"
     >
       <div
         className={styles.canvasInner}
         style={{ transform: `translate(${panX}px, ${panY}px)` }}
       >
-        {activePage && (
-          <ArtboardFrame
-            page={activePage}
-            gridConfig={gridConfig}
-          />
-        )}
+        <ArtboardFrame
+          page={activePage}
+          gridConfig={gridConfig}
+        />
         <GridRenderer
           buffer={buffer}
-          palette={doc.palette}
+          palette={palette}
           gridConfig={gridConfig}
           selectedLayerIds={selectedLayerIds}
           zoom={zoom}

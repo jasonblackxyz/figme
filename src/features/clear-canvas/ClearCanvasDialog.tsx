@@ -74,7 +74,9 @@ export function ClearCanvasDialog({ visible, onClose }: ClearCanvasDialogProps) 
         ref={dialogRef}
         className={styles.dialog}
         role="dialog"
+        aria-modal="true"
         aria-label="Clear canvas"
+        tabIndex={-1}
         onKeyDown={handleKeyDown}
       >
         <div className={styles.header}>
