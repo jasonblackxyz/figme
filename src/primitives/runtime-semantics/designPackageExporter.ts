@@ -112,7 +112,7 @@ export function buildDesignPackageExport(
   const sourceDoc = doc as RegionBackedDocument;
   const diagnostics: DesignDiagnostic[] = [];
   const selectedPages = selectPages(sourceDoc, options.selectedPageIds, diagnostics);
-  const tokens = buildTokens(sourceDoc);
+  const tokens = buildTokens(sourceDoc, selectedPages);
   const components = new ComponentRegistry();
   const bindings: Record<string, DesignBinding> = {};
   const interactions: Record<string, DesignInteraction> = {};
@@ -213,7 +213,7 @@ export function buildDesignPackageExport(
   };
 
   const validation = validateDesignPackage(designPackage);
-  diagnostics.push(...validation.diagnostics);
+  mergeDiagnostics(diagnostics, validation.diagnostics);
 
   if (options.strict && diagnostics.some((diagnostic) => diagnostic.severity === 'error')) {
     throw new DesignPackageExportError(diagnostics);
@@ -517,7 +517,34 @@ function buildManifest(
   };
 }
 
-function buildTokens(doc: RegionBackedDocument): Record<string, DesignStyleDef> {
+function mergeDiagnostics(target: DesignDiagnostic[], incoming: DesignDiagnostic[]): void {
+  const existingKeys = new Set(target.map(diagnosticKey));
+  const hasInputBindingDiagnostic = target.some((d) => d.code === 'INPUT_WITHOUT_VALUE_BINDING');
+  const hasReservedKindDiagnostic = target.some((d) => d.code === 'RESERVED_COMPONENT_KIND');
+
+  for (const diagnostic of incoming) {
+    // Avoid duplicating authoring diagnostics that were already emitted directly on the source regions
+    if (diagnostic.code === 'TEXT_INPUT_MISSING_VALUE_BINDING' && hasInputBindingDiagnostic) {
+      continue;
+    }
+    if (diagnostic.code === 'RESERVED_COMPONENT_KIND' && hasReservedKindDiagnostic) {
+      continue;
+    }
+    const key = diagnosticKey(diagnostic);
+    if (existingKeys.has(key)) continue;
+    existingKeys.add(key);
+    target.push(diagnostic);
+  }
+}
+
+function diagnosticKey(diagnostic: DesignDiagnostic): string {
+  return `${diagnostic.severity}|${diagnostic.code}|${diagnostic.path ?? ''}|${diagnostic.message}`;
+}
+
+function buildTokens(
+  doc: RegionBackedDocument,
+  selectedPages: Array<FigmiiPage & RegionBackedPage>,
+): Record<string, DesignStyleDef> {
   const tokens: Record<string, DesignStyleDef> = {};
   for (const [key, style] of Object.entries(doc.palette).sort(([a], [b]) => a.localeCompare(b))) {
     tokens[`palette.${key}`] = normalizeStyle(style);
@@ -543,7 +570,7 @@ function buildTokens(doc: RegionBackedDocument): Record<string, DesignStyleDef> 
     }
   }
 
-  for (const page of doc.pages) {
+  for (const page of selectedPages) {
     for (const layer of Object.values(page.layers)) {
       collectCustomLayerTokens(layer, tokens);
     }

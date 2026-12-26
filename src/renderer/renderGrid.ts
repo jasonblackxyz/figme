@@ -32,8 +32,11 @@ function resolveCell(
   palette: Palette,
   colorOverrides?: ColorOverrideMap,
 ): { color: string; bg: string; fontWeight?: number; overrideKey: string } {
-  const styleDef = palette[styleKey];
-  const override = colorOverrides?.[`${r},${c}`];
+  const styleDef = Object.hasOwn(palette, styleKey) ? palette[styleKey] : undefined;
+  const key = `${r},${c}`;
+  const override = colorOverrides && Object.hasOwn(colorOverrides, key)
+    ? colorOverrides[key]
+    : undefined;
   return {
     color: override?.color ?? styleDef?.color ?? '#ffffff',
     bg: override?.bg ?? (styleKey === BG_STYLE ? 'transparent' : (styleDef?.bg ?? '#000000')),
@@ -54,6 +57,27 @@ export function renderGridToElements(
   palette: Palette,
   colorOverrides?: ColorOverrideMap,
 ): GridRowElements[] {
+  // Pre-index rightmost colorOverride column per row in O(K) so rows with bare-canvas
+  // Draw tool strokes or colored spaces are included even when every cell has style 'bg'.
+  let maxOverrideColByRow: Map<number, number> | null = null;
+  if (colorOverrides) {
+    for (const key of Object.keys(colorOverrides)) {
+      const comma = key.indexOf(',');
+      if (comma === -1) continue;
+      const row = Number(key.slice(0, comma));
+      const col = Number(key.slice(comma + 1));
+      if (!Number.isInteger(row) || !Number.isInteger(col)) continue;
+      if (row < 0 || row >= buffer.height || col < 0 || col >= buffer.width) continue;
+      const override = colorOverrides[key];
+      if (!override || (override.color === undefined && override.bg === undefined)) continue;
+      if (!maxOverrideColByRow) maxOverrideColByRow = new Map<number, number>();
+      const prev = maxOverrideColByRow.get(row);
+      if (prev === undefined || col > prev) {
+        maxOverrideColByRow.set(row, col);
+      }
+    }
+  }
+
   const result: GridRowElements[] = [];
 
   for (let r = 0; r < buffer.height; r++) {
@@ -61,14 +85,14 @@ export function renderGridToElements(
     const styleRow = buffer.styles[r];
     if (!charRow || !styleRow) continue;
 
-    // Find the rightmost non-bg column so we stop before trailing background
-    // cells. Interior bg cells (holes between content) are still included.
-    let lastContentCol = -1;
-    for (let c = 0; c < buffer.width; c++) {
+    // Find the rightmost column with non-bg style or a color override so we stop
+    // before trailing untouched background cells. Interior bg cells are still included.
+    let lastContentCol = maxOverrideColByRow?.get(r) ?? -1;
+    for (let c = Math.max(0, lastContentCol + 1); c < buffer.width; c++) {
       if (styleRow[c] !== BG_STYLE) lastContentCol = c;
     }
 
-    // All-bg row — emit empty spans, skip cell resolution entirely
+    // All-bg row with no color overrides — emit empty spans, skip cell resolution entirely
     if (lastContentCol < 0) {
       result.push({ row: r, spans: [] });
       continue;
@@ -97,7 +121,7 @@ export function renderGridToElements(
         }
       }
 
-      // Flush current span
+      // Flush current span (endCol uses cell index `c`, not UTF-16 string length)
       if (currentStyleKey !== undefined && currentResolved && spanChars.length > 0) {
         spans.push({
           key: `${r}-${spanStart}`,
@@ -106,7 +130,7 @@ export function renderGridToElements(
           bg: currentResolved.bg,
           fontWeight: currentResolved.fontWeight,
           startCol: spanStart,
-          endCol: spanStart + spanChars.length,
+          endCol: c,
           row: r,
         });
       }
@@ -127,7 +151,7 @@ export function renderGridToElements(
         bg: currentResolved.bg,
         fontWeight: currentResolved.fontWeight,
         startCol: spanStart,
-        endCol: spanStart + spanChars.length,
+        endCol: lastContentCol + 1,
         row: r,
       });
     }

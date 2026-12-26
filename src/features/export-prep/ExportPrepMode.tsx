@@ -5,17 +5,13 @@ import { useUiStore } from '@stores/uiStore.ts';
 import { downloadBlob } from '@features/export/downloadBlob.ts';
 import { downloadFile } from '@features/export/downloadFile.ts';
 import { exportAsHtml, exportAsJson, exportAsMarkdown } from '@features/export/exporters.ts';
+import { sanitizeFilenameSegment } from '@features/export/exportNaming.ts';
 import { exportGridSpecAsJson } from '@features/export/gridspec/exporter.ts';
 import { renderBufferToCanvas } from '@features/export/renderToCanvas.ts';
 import { applyPageCanvasSizeToGridConfig } from '@primitives/document-model/canvasSize.ts';
 import { composePageBuffer } from '@primitives/stamp-system/composeBuffer.ts';
 import { computeColorOverrides } from '@primitives/document-model/colorOverrides.ts';
-import {
-  exportDesignPackageAsJson,
-  exportRuntimeDiagnosticsAsJson,
-  exportRuntimeSemanticsAsJson,
-  validateRuntimeSemantics,
-} from '@primitives/runtime-semantics/index.ts';
+import { buildDesignPackageExport } from '@primitives/runtime-semantics/designPackageExporter.ts';
 import {
   RUNTIME_COMPONENT_KINDS,
   RUNTIME_ROLES,
@@ -32,13 +28,31 @@ import styles from './ExportPrepMode.module.css';
 interface ExportPrepModeProps {
   visible: boolean;
   onClose: () => void;
+  designName?: string;
+  selectedPageIds?: string[];
+  strict?: boolean;
+  includeRenderOracle?: boolean;
+  onBack?: () => void;
 }
 
 const ROLE_OPTIONS: RuntimeRole[] = [...RUNTIME_ROLES];
 const COMPONENT_KIND_OPTIONS: RuntimeComponentKind[] = [...RUNTIME_COMPONENT_KINDS];
-const DESKTOP_OPTIONS: RuntimeDesktopBehavior[] = ['centered-mobile-canvas', 'widen-modules', 'split-pane'];
+const DESKTOP_OPTIONS: RuntimeDesktopBehavior[] = [
+  'centered-mobile-canvas',
+  'widen-modules',
+  'split-pane',
+  'custom',
+];
 
-export function ExportPrepMode({ visible, onClose }: ExportPrepModeProps) {
+export function ExportPrepMode({
+  visible,
+  onClose,
+  designName,
+  selectedPageIds,
+  strict = false,
+  includeRenderOracle = true,
+  onBack,
+}: ExportPrepModeProps) {
   const doc = useDocumentStore((s) => s.document);
   const setRuntimeManifest = useDocumentStore((s) => s.setRuntimeManifest);
   const setPageRuntime = useDocumentStore((s) => s.setPageRuntime);
@@ -50,24 +64,75 @@ export function ExportPrepMode({ visible, onClose }: ExportPrepModeProps) {
   const selectedRegionId = useUiStore((s) => s.selectedRegionId);
   const setSelectedRegion = useUiStore((s) => s.setSelectedRegion);
   const [inferenceMessage, setInferenceMessage] = useState('');
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [strictValidation, setStrictValidation] = useState(strict);
+  const [oracleEnabled, setOracleEnabled] = useState(includeRenderOracle);
 
-  const activePage = doc.pages.find((page) => page.id === doc.activePageId) ?? doc.pages[0];
+  const effectiveDoc = useMemo(
+    () => (designName && designName !== doc.name ? { ...doc, name: designName } : doc),
+    [doc, designName],
+  );
+
+  const activePage = effectiveDoc.pages.find((page) => page.id === effectiveDoc.activePageId) ?? effectiveDoc.pages[0];
   const regions = useMemo(() => {
     if (!activePage) return [];
     return Object.values(activePage.regions ?? {})
       .sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
   }, [activePage]);
   const selectedRegion = regions.find((region) => region.id === selectedRegionId) ?? regions[0];
-  const diagnostics = useMemo(() => validateRuntimeSemantics(doc), [doc]);
-  const packagePreview = useMemo(() => exportDesignPackageAsJson(doc, { includeRenderOracle: true }), [doc]);
 
-  if (!visible) return null;
+  // Single memoized export computes both diagnostics and package/oracle once per edit
+  const exportSnapshot = useMemo(() => {
+    if (!visible) return null;
+    const result = buildDesignPackageExport(effectiveDoc, {
+      selectedPageIds,
+      includeRenderOracle: oracleEnabled,
+    });
+    const diagnostics = [...result.diagnostics];
+    if (oracleEnabled && !result.package.renderOracle) {
+      diagnostics.push({
+        severity: 'error',
+        code: 'MISSING_RENDER_ORACLE',
+        message: 'Rendered buffer oracle was requested but no exportable screen buffer was available.',
+        path: 'renderOracle',
+      });
+    }
+    const packageJson = JSON.stringify(result.package, null, 2);
+    const semanticsJson = JSON.stringify({
+      manifest: result.package.manifest,
+      tokens: result.package.tokens,
+      components: result.package.components,
+      screens: result.package.screens,
+      bindings: result.package.bindings ?? {},
+      interactions: result.package.interactions ?? {},
+    }, null, 2);
+    const diagnosticsJson = JSON.stringify(diagnostics, null, 2);
+    return {
+      diagnostics,
+      packageJson,
+      semanticsJson,
+      diagnosticsJson,
+    };
+  }, [visible, effectiveDoc, selectedPageIds, oracleEnabled]);
 
-  const name = doc.name || 'untitled';
-  const manifest = doc.runtime?.manifest ?? {};
+  if (!visible || !exportSnapshot) return null;
+
+  const { diagnostics, packageJson, semanticsJson, diagnosticsJson } = exportSnapshot;
+  const safeName = sanitizeFilenameSegment(effectiveDoc.name || 'untitled', 'untitled');
+  const manifest = effectiveDoc.runtime?.manifest ?? {};
   const pageRuntime = activePage?.runtime ?? {};
   const errorCount = diagnostics.filter((diagnostic) => diagnostic.severity === 'error').length;
   const warningCount = diagnostics.filter((diagnostic) => diagnostic.severity === 'warning').length;
+
+  function assertStrictReady(): boolean {
+    if (strictValidation && errorCount > 0) {
+      const firstError = diagnostics.find((diagnostic) => diagnostic.severity === 'error');
+      setDownloadError(firstError?.message ?? 'Design Package export failed strict validation.');
+      return false;
+    }
+    setDownloadError(null);
+    return true;
+  }
 
   function addRegionFromSelection() {
     if (!activePage) return;
@@ -101,28 +166,44 @@ export function ExportPrepMode({ visible, onClose }: ExportPrepModeProps) {
   }
 
   function downloadRuntimeBundle() {
-    downloadFile(exportDesignPackageAsJson(doc, { includeRenderOracle: true }), `${name}.design-package.json`, 'application/json');
-    downloadFile(exportRuntimeSemanticsAsJson(doc), `${name}.semantics.json`, 'application/json');
-    downloadFile(exportRuntimeDiagnosticsAsJson(doc, { requireRenderOracle: true }), `${name}.diagnostics.json`, 'application/json');
-    downloadFile(exportGridSpecAsJson(doc, { includeBuffer: true }), `${name}.gridspec.json`, 'application/json');
+    if (!assertStrictReady()) return;
+    downloadFile(packageJson, `${safeName}.design-package.json`, 'application/json');
+    downloadFile(semanticsJson, `${safeName}.semantics.json`, 'application/json');
+    downloadFile(diagnosticsJson, `${safeName}.diagnostics.json`, 'application/json');
+    downloadFile(exportGridSpecAsJson(effectiveDoc, { includeBuffer: true }), `${safeName}.gridspec.json`, 'application/json');
+  }
+
+  function downloadPackageJson() {
+    if (!assertStrictReady()) return;
+    downloadFile(packageJson, `${safeName}.design-package.json`, 'application/json');
   }
 
   function downloadHtml() {
     if (!activePage) return;
-    const pageGridConfig = applyPageCanvasSizeToGridConfig(activePage, doc.gridConfig);
+    setDownloadError(null);
+    const pageGridConfig = applyPageCanvasSizeToGridConfig(activePage, effectiveDoc.gridConfig);
     const buffer = composePageBuffer(activePage, pageGridConfig);
-    const html = exportAsHtml(doc, buffer, pageGridConfig, computeColorOverrides(activePage));
-    downloadFile(html, `${name}.html`, 'text/html');
+    const html = exportAsHtml(effectiveDoc, buffer, pageGridConfig, computeColorOverrides(activePage));
+    downloadFile(html, `${safeName}.html`, 'text/html');
   }
 
   async function downloadPng() {
     if (!activePage) return;
-    const pageGridConfig = applyPageCanvasSizeToGridConfig(activePage, doc.gridConfig);
-    const buffer = composePageBuffer(activePage, pageGridConfig);
-    const canvas = await renderBufferToCanvas(buffer, doc.palette, pageGridConfig, computeColorOverrides(activePage));
-    canvas.toBlob((blob) => {
-      if (blob) downloadBlob(blob, `${name}.png`);
-    }, 'image/png');
+    setDownloadError(null);
+    try {
+      const pageGridConfig = applyPageCanvasSizeToGridConfig(activePage, effectiveDoc.gridConfig);
+      const buffer = composePageBuffer(activePage, pageGridConfig);
+      const canvas = await renderBufferToCanvas(buffer, effectiveDoc.palette, pageGridConfig, computeColorOverrides(activePage));
+      const blob = await new Promise<Blob | null>((resolve) => {
+        canvas.toBlob(resolve, 'image/png');
+      });
+      if (!blob) {
+        throw new Error('Failed to render PNG image.');
+      }
+      downloadBlob(blob, `${safeName}.png`);
+    } catch (error: unknown) {
+      setDownloadError(error instanceof Error ? error.message : 'Failed to export PNG image.');
+    }
   }
 
   return (
@@ -132,10 +213,15 @@ export function ExportPrepMode({ visible, onClose }: ExportPrepModeProps) {
         <div className={styles.header}>
           <h2 className={styles.title}>Runtime Export</h2>
           <div className={styles.headerActions}>
-            <button className={styles.primaryButton} onClick={downloadRuntimeBundle}>
+            {onBack ? (
+              <button type="button" className={styles.button} onClick={onBack}>
+                Back
+              </button>
+            ) : null}
+            <button type="button" className={styles.primaryButton} onClick={downloadRuntimeBundle}>
               <Download size={14} /> Bundle
             </button>
-            <button className={styles.iconButton} onClick={onClose} aria-label="Close runtime export">
+            <button type="button" className={styles.iconButton} onClick={onClose} aria-label="Close runtime export">
               <X size={14} />
             </button>
           </div>
@@ -154,6 +240,22 @@ export function ExportPrepMode({ visible, onClose }: ExportPrepModeProps) {
                 options={DESKTOP_OPTIONS}
                 onChange={(value) => setRuntimeManifest({ desktopDefault: value as RuntimeDesktopBehavior })}
               />
+              <label className={styles.checkboxRow}>
+                <input
+                  type="checkbox"
+                  checked={strictValidation}
+                  onChange={(event) => setStrictValidation(event.target.checked)}
+                />
+                Strict validation
+              </label>
+              <label className={styles.checkboxRow}>
+                <input
+                  type="checkbox"
+                  checked={oracleEnabled}
+                  onChange={(event) => setOracleEnabled(event.target.checked)}
+                />
+                Include render oracle
+              </label>
             </div>
           </section>
 
@@ -179,10 +281,10 @@ export function ExportPrepMode({ visible, onClose }: ExportPrepModeProps) {
                 </label>
               </div>
               <div className={styles.buttonRow} style={{ marginTop: 8 }}>
-                <button className={styles.primaryButton} onClick={runInference}>
+                <button type="button" className={styles.primaryButton} onClick={runInference}>
                   <RefreshCw size={14} /> Infer
                 </button>
-                <button className={styles.button} onClick={addRegionFromSelection}>
+                <button type="button" className={styles.button} onClick={addRegionFromSelection}>
                   <Plus size={14} /> Region
                 </button>
                 {inferenceMessage && <span className={styles.empty}>{inferenceMessage}</span>}
@@ -195,6 +297,7 @@ export function ExportPrepMode({ visible, onClose }: ExportPrepModeProps) {
             <div className={styles.annotationList}>
               {regions.map((region) => (
                 <button
+                  type="button"
                   key={region.id}
                   className={`${styles.annotationButton} ${region.id === selectedRegion?.id ? styles.selectedAnnotation : ''}`}
                   onClick={() => setSelectedRegion(region.id)}
@@ -231,29 +334,34 @@ export function ExportPrepMode({ visible, onClose }: ExportPrepModeProps) {
 
           <section className={styles.section}>
             <h3 className={styles.sectionTitle}>Downloads</h3>
+            {downloadError ? (
+              <div className={`${styles.diagnostic} ${styles.error}`} role="alert" style={{ marginBottom: 8 }}>
+                {downloadError}
+              </div>
+            ) : null}
             <div className={styles.buttonRow}>
-              <button className={styles.button} onClick={() => downloadFile(exportDesignPackageAsJson(doc, { includeRenderOracle: true }), `${name}.design-package.json`, 'application/json')}>
+              <button type="button" className={styles.button} onClick={downloadPackageJson}>
                 <FileJson size={14} /> Package
               </button>
-              <button className={styles.button} onClick={() => downloadFile(exportRuntimeSemanticsAsJson(doc), `${name}.semantics.json`, 'application/json')}>
+              <button type="button" className={styles.button} onClick={() => downloadFile(semanticsJson, `${safeName}.semantics.json`, 'application/json')}>
                 <FileJson size={14} /> Semantics
               </button>
-              <button className={styles.button} onClick={() => downloadFile(exportRuntimeDiagnosticsAsJson(doc, { requireRenderOracle: true }), `${name}.diagnostics.json`, 'application/json')}>
+              <button type="button" className={styles.button} onClick={() => downloadFile(diagnosticsJson, `${safeName}.diagnostics.json`, 'application/json')}>
                 <FileJson size={14} /> Diagnostics
               </button>
-              <button className={styles.button} onClick={() => downloadFile(exportGridSpecAsJson(doc, { includeBuffer: true }), `${name}.gridspec.json`, 'application/json')}>
+              <button type="button" className={styles.button} onClick={() => downloadFile(exportGridSpecAsJson(effectiveDoc, { includeBuffer: true }), `${safeName}.gridspec.json`, 'application/json')}>
                 <FileJson size={14} /> GridSpec
               </button>
-              <button className={styles.button} onClick={() => downloadFile(exportAsJson(doc), `${name}.figme`, 'application/json')}>
-                <FileJson size={14} /> FIGME
+              <button type="button" className={styles.button} onClick={() => downloadFile(exportAsJson(effectiveDoc), `${safeName}.figmii`, 'application/json')}>
+                <FileJson size={14} /> FIGMII
               </button>
-              <button className={styles.button} onClick={() => downloadFile(exportAsMarkdown(doc), `${name}-spec.md`, 'text/markdown')}>
+              <button type="button" className={styles.button} onClick={() => downloadFile(exportAsMarkdown(effectiveDoc), `${safeName}-spec.md`, 'text/markdown')}>
                 <FileJson size={14} /> Markdown
               </button>
-              <button className={styles.button} onClick={downloadHtml}>
+              <button type="button" className={styles.button} onClick={downloadHtml}>
                 <Play size={14} /> HTML
               </button>
-              <button className={styles.button} onClick={() => { void downloadPng(); }}>
+              <button type="button" className={styles.button} onClick={() => { void downloadPng(); }}>
                 <Play size={14} /> PNG
               </button>
             </div>
@@ -261,7 +369,7 @@ export function ExportPrepMode({ visible, onClose }: ExportPrepModeProps) {
 
           <section className={styles.section}>
             <h3 className={styles.sectionTitle}>Preview</h3>
-            <code className={styles.preview}>{packagePreview}</code>
+            <code className={styles.preview}>{packageJson}</code>
           </section>
         </div>
       </aside>
@@ -290,10 +398,18 @@ function RegionEditor({ region, onUpdate, onRemove }: RegionEditorProps) {
   }
 
   function applyInteractionsText() {
-    onUpdate({
-      interactions: interactionsText.split(',').map((item) => item.trim()).filter(Boolean)
-        .map((id) => ({ id, action: { kind: 'custom', target: id } })),
-    });
+    const existingById = new Map((region.interactions ?? []).map((item) => [item.id, item]));
+    const seen = new Set<string>();
+    const interactions = interactionsText
+      .split(',')
+      .map((item) => item.trim())
+      .filter((id) => {
+        if (!id || seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      })
+      .map((id) => existingById.get(id) ?? { id, action: { kind: 'custom' as const, target: id } });
+    onUpdate({ interactions });
   }
 
   return (
@@ -327,12 +443,18 @@ function RegionEditor({ region, onUpdate, onRemove }: RegionEditorProps) {
           <textarea className={styles.textarea} value={bindingsText} onChange={(event) => setBindingsText(event.target.value)} onBlur={applyBindingsText} />
         </div>
         <div className={`${styles.field} ${styles.fieldFull}`}>
-          <label className={styles.label}>Interactions</label>
-          <input className={styles.input} value={interactionsText} onChange={(event) => setInteractionsText(event.target.value)} onBlur={applyInteractionsText} />
+          <label className={styles.label} htmlFor="region-interactions-input">Interactions</label>
+          <input
+            id="region-interactions-input"
+            className={styles.input}
+            value={interactionsText}
+            onChange={(event) => setInteractionsText(event.target.value)}
+            onBlur={applyInteractionsText}
+          />
         </div>
       </div>
       <div className={styles.buttonRow} style={{ marginTop: 8 }}>
-        <button className={styles.dangerButton} onClick={onRemove}>
+        <button type="button" className={styles.dangerButton} onClick={onRemove}>
           <Trash2 size={14} /> Delete
         </button>
       </div>

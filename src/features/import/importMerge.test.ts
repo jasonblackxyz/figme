@@ -115,4 +115,58 @@ describe('mergeImportedDocuments', () => {
       expect(page.layers[sourceLayerId]).toBeDefined();
     }
   });
+
+  it('scopes layerIdMap per page and preserves imported runtime metadata', () => {
+    const current = createEmptyDocument('Current');
+    const imported = createEmptyDocument('Imported');
+    const sharedLayer: Layer = {
+      id: 'shared-layer-id',
+      kind: 'divider',
+      name: 'Rule',
+      rect: { col: 0, row: 0, width: 8, height: 1 },
+      visible: true,
+      locked: false,
+      opacity: 1,
+      styleKey: 'border',
+      properties: {},
+    };
+    const page1: FIGMIIPage = {
+      ...makePage('imp-1', 'Screen A'),
+      layers: { 'shared-layer-id': sharedLayer },
+      layerOrder: ['shared-layer-id'],
+    };
+    const page2: FIGMIIPage = {
+      ...makePage('imp-2', 'Screen B'),
+      layers: { 'shared-layer-id': { ...sharedLayer, name: 'Rule B' } },
+      layerOrder: ['shared-layer-id'],
+    };
+    imported.pages = [page1, page2];
+    imported.runtime = {
+      manifest: {
+        id: 'imported-pkg',
+        family: 'imported-family',
+        version: '1.0.0',
+        sourceRefs: ['github://org/repo'],
+      },
+      tokens: {
+        'custom.accent': { color: '#ff00aa', bg: '#000000' },
+      },
+    };
+
+    const merged = mergeImportedDocuments(current, [imported]);
+    const importedA = merged.pages[1]!;
+    const importedB = merged.pages[2]!;
+    const idA = importedA.layerOrder[0]!;
+    const idB = importedB.layerOrder[0]!;
+
+    // Layer IDs across the two pages must NOT collide
+    expect(idA).not.toBe(idB);
+    expect(importedA.layers[idA]?.name).toBe('Rule');
+    expect(importedB.layers[idB]?.name).toBe('Rule B');
+
+    // Document runtime metadata is preserved
+    expect(merged.runtime?.tokens?.['custom.accent']).toEqual({ color: '#ff00aa', bg: '#000000' });
+    expect(merged.runtime?.manifest?.family).toBe('imported-family');
+    expect(merged.runtime?.manifest?.sourceRefs).toContain('github://org/repo');
+  });
 });

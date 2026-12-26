@@ -21,6 +21,17 @@ describe('hexToRgb', () => {
   it('converts a color', () => {
     expect(hexToRgb('#ff8040')).toEqual({ r: 255, g: 128, b: 64 });
   });
+  it('expands 3-digit hex cleanly', () => {
+    expect(hexToRgb('#fff')).toEqual({ r: 255, g: 255, b: 255 });
+    expect(hexToRgb('#f80')).toEqual({ r: 255, g: 136, b: 0 });
+  });
+  it('handles transparent and invalid strings safely without NaN', () => {
+    expect(hexToRgb('transparent')).toEqual({ r: 0, g: 0, b: 0 });
+    expect(hexToRgb('not-a-color')).toEqual({ r: 0, g: 0, b: 0 });
+    expect(hsvToHex(hexToHsv('transparent'))).toBe('#000000');
+    expect(hsvToHex(hexToHsv('#fff'))).toBe('#ffffff');
+    expect(hsvToHex(hexToHsv('invalid'))).toBe('#000000');
+  });
 });
 
 describe('rgbToHex', () => {

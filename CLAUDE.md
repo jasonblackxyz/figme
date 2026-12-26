@@ -1,13 +1,15 @@
 # FIGMII
 
-ASCII-grid design tool for the readme-app ecosystem. The readme-app renders its entire UI as a monospace character grid — every pixel is a cell, every border is a box-drawing character, every color is a style-key. Figmii provides a Figma-like design surface that understands these constraints natively so the PM can visually compose layouts and export structured specs.
+ASCII-grid design tool for the readme-app ecosystem. Figmii provides a Figma-like monospace grid design surface for composing layouts, semantic regions, and structured specs.
+
+> **Integration status:** Standalone `FIGMII` exports `readme-design-package-v1`, `figmii-gridspec-v1`, `.figmii`, HTML, Markdown, and ZIP bundles originally targeting `readme-app`'s legacy character-buffer renderer (now in `readme-app/_archive/figmii/`). Active `readme-app` uses its own embedded `figmii/` tool and declarative `format: 1` `DesignSource` schema (`designs/<id>/design.json`).
 
 ## Dual-Audience Architecture
 
 Figmii serves two consumers simultaneously:
 
-- **Human PM** — visual drag-and-drop canvas, layers panel, property inspector, zoom/pan
-- **AI coding agent (Claude in Chrome)** — reads designs via DOM structure, per-cell `data-col` / `data-row` attributes, a live `[data-spec="full-document"]` JSON panel, and `FIGMII_STATE` / `FIGMII_PROPERTY_CHANGE` console events. Mutates designs via `window.Figmii.*` (see `src/features/agent-api/`). A **raw briefing mode** (UI store `agentBriefingMode: 'full' | 'raw'`) swaps the default constrained briefing for unconstrained capability docs — per user preference, raw mode must remain purely descriptive, never prescriptive. No canvas rendering — everything is semantic HTML so the agent never needs screenshots.
+- **Human PM** — visual drag-and-drop canvas, layers panel, property inspector, zoom/pan (`interfaceMode: 'human'`)
+- **AI coding agent (Claude in Chrome)** — reads designs via DOM structure, per-cell `data-col` / `data-row` attributes, a live `[data-spec="full-document"]` JSON script, and `FIGMII_STATE` / `FIGMII_PROPERTY_CHANGE` console events. Mutates designs via `window.FIGMII.*` (see `src/features/agent-api/`; `window.Figmii` and `window.FigMe` are deprecated aliases). `useUiStore`'s `interfaceMode: 'ai' | 'human'` toggles between the lean AI workspace (raw descriptive briefing) and the full human workspace. No canvas rendering — everything is semantic HTML so the agent never needs screenshots.
 
 ## Core Domain Constraint
 
@@ -39,20 +41,21 @@ App (src/App.tsx)             — shell layout (CSS Grid: toolbar, layers, canva
 | `style-system` | 56 StyleKey palette mirroring readme-app's theme. StyleDef = {color, bg, fontWeight?} |
 | `document-model` | Layer/Page/Document CRUD. LayerKinds: border-box, text-block, figlet-text, divider, image, edge-path, group, component, canvas |
 | `color-utils` | Color conversion and manipulation helpers used across features |
-| `layout-engine` | **@experimental** Guides, auto-layout (direction/gap/padding/alignment), alignment computation — stubs, deferred to Tier 2 |
-| `figlet-engine` | **@experimental** FLF font parsing, ASCII art text rendering — stubs, deferred to Tier 2 |
-| `char-registry` | Searchable Unicode character catalog (39 chars currently, ~500 planned for Tier 2), categories, in-memory favorites/recents |
-| `image-pipeline` | **@experimental** Image→ASCII conversion (5 styles: classic, smooth, braille, contour, hatch) — stubs, deferred to Tier 2 |
+| `layout-engine` | Guides, auto-layout (`autoLayout.ts`), and alignment computation |
+| `figlet-engine` | FLF font parsing, bundled fonts, and ASCII art text rendering |
+| `char-registry` | Searchable Unicode character catalog (39 chars currently), categories, in-memory favorites/recents |
+| `image-pipeline` | **@experimental** Image→ASCII conversion (`renderImageToAscii` remains a stub) |
 | `pattern-fill` | Repeating tile patterns for rectangular region fills |
 | `text-flow` | Text layout, word-wrap, line breaking within bounded regions |
+| `runtime-semantics` | Semantic region defaults, inference, validation, and `readme-design-package-v1` export |
 
 ## Stores (`src/stores/`)
 
 All exported as hooks: `useDocumentStore`, `useToolStore`, `useUiStore`, `useViewportStore`.
 
-- Document store has undo/redo (max 50 entries) and per-tab auto-save to localStorage/IndexedDB
-- Tool store tracks active tool (select, border-box, text-block, figlet-text, divider, image, edge-path, hand, draw)
-- UI store tracks panel state, selection, `agentBriefingMode`, and draw-tool state (brush size, eraser)
+- Document store has undo/redo (max 50 entries) and per-tab auto-save to `localStorage` + IndexedDB (timestamp-reconciled on load, guarded until hydration finishes)
+- Tool store tracks active tool (`select`, `border-box`, `text-block`, `figlet-text`, `divider`, `image`, `edge-path`, `hand`, `draw`, `region-paint`)
+- UI store tracks panel state, selection, `interfaceMode` (`'ai' | 'human'`), persistence warnings, and draw-tool state (brush size, eraser)
 - Immutable state updates throughout (spread, slice, map, filter — never mutate)
 
 ## Commands
@@ -91,8 +94,8 @@ The stamp buffer (`chars[][]` + `styles[][]`) is the bridge between logic and di
 
 ## Agent API (`src/features/agent-api/`)
 
-`window.Figmii` is the Chrome agent's write surface — document mutation mirrored from the human toolbar. Notable:
+`window.FIGMII` is the Chrome agent's write surface — document mutation mirrored from the human toolbar (`window.Figmii` and `window.FigMe` are deprecated aliases). Notable:
 
-- `Figmii.paint()` writes a `canvas` LayerKind with per-cell characters and colors — the freeform escape hatch from structured primitives (border-box, text-block, etc.).
-- `Figmii.batch(fn)` suppresses `FIGMII_STATE` / `FIGMII_PROPERTY_CHANGE` console events during multi-op sequences; use it for any change set that would otherwise emit many events.
-- Agent-facing capability docs live in `src/renderer/AgentBriefing.tsx`. Raw briefing mode shows unconstrained capabilities; keep it descriptive, never prescriptive.
+- `FIGMII.paint()` writes a `canvas` LayerKind with per-cell characters and colors — the freeform escape hatch from structured primitives (`border-box`, `text-block`, etc.).
+- `FIGMII.batch(fn)` suppresses `FIGMII_STATE` / `FIGMII_PROPERTY_CHANGE` console events during multi-op sequences and commits a single undo entry on success.
+- Agent-facing capability docs live in `src/renderer/AgentBriefing.tsx`. Raw briefing mode (`interfaceMode: 'ai'`) shows unconstrained capabilities; keep it descriptive, never prescriptive.

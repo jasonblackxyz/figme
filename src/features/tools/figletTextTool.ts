@@ -6,9 +6,16 @@ import { useToolStore } from '@stores/toolStore.ts';
 import { addLayer } from '@primitives/document-model/operations.ts';
 import type { FigletTextProperties } from '@primitives/document-model/types.ts';
 
+let pointerDownActive = false;
+
+export function cancelFigletTextTool(): void {
+  pointerDownActive = false;
+}
+
 export const figletTextTool: ToolHandler = {
-  onPointerDown(_gridPos: GridPosition, _event: PointerEvent) {
-    // Single click creates — no drag behavior
+  onPointerDown(_gridPos: GridPosition, event: PointerEvent) {
+    if (event.button != null && event.button !== 0) return;
+    pointerDownActive = true;
   },
 
   onPointerMove(_gridPos: GridPosition, _event: PointerEvent) {
@@ -16,12 +23,15 @@ export const figletTextTool: ToolHandler = {
   },
 
   onPointerUp(gridPos: GridPosition, _event: PointerEvent) {
-    const docStore = useDocumentStore.getState();
-    docStore.pushUndo();
+    if (!pointerDownActive) return;
+    pointerDownActive = false;
 
+    const docStore = useDocumentStore.getState();
     const doc = docStore.document;
     const activePage = doc.pages.find(p => p.id === doc.activePageId);
     if (!activePage) return;
+
+    docStore.pushUndo();
 
     const rect = { col: gridPos.col, row: gridPos.row, width: 40, height: 8 };
     const props: FigletTextProperties = {

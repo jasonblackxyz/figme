@@ -16,16 +16,16 @@ export function stampCanvas(
 ): StampBuffer {
   const buffer = createBuffer(rect.width, rect.height);
 
-  if (rect.width <= 0 || rect.height <= 0 || props.content.length === 0) {
+  if (buffer.width <= 0 || buffer.height <= 0 || props.content.length === 0) {
     return buffer;
   }
 
   const lines = props.content.split('\n');
 
-  for (let row = 0; row < Math.min(lines.length, rect.height); row++) {
-    const line = lines[row] ?? '';
-    for (let col = 0; col < Math.min(line.length, rect.width); col++) {
-      const ch = line[col];
+  for (let row = 0; row < Math.min(lines.length, buffer.height); row++) {
+    const chars = Array.from(lines[row] ?? '');
+    for (let col = 0; col < Math.min(chars.length, buffer.width); col++) {
+      const ch = chars[col];
       if (ch !== undefined && ch !== ' ') {
         buffer.chars[row]![col] = ch;
         buffer.styles[row]![col] = 'text';

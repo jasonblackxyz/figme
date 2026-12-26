@@ -1,13 +1,14 @@
 /**
- * One-time migration from the pre-rename "figme" storage namespace to "figmii".
+ * One-time rollback-safe migration from the pre-rename "figme" storage namespace to "figmii".
  * Runs at app startup. Safe to call on every load — a sentinel prevents re-runs.
+ * Legacy keys and IndexedDB records are preserved read-only so rollback never loses data.
  *
  * Legacy namespaces covered (keys/DB names built at runtime to prevent future
  * find-and-replace passes from accidentally rewriting both sides of the map):
  *   - localStorage:   <legacy>_autosave, <legacy>_autosave_<tabId>,
  *                     <legacy>_heartbeat_<tabId>, <legacy>_v2_migrated
  *   - sessionStorage: <legacy>_tab_id
- *   - IndexedDB:      <legacy>-persistence (full copy of its 'saves' store)
+ *   - IndexedDB:      <legacy>-persistence (read-only copy of its 'saves' store)
  */
 
 const LEGACY_PREFIX = 'fig' + 'me';
@@ -18,6 +19,7 @@ const OLD_DB_NAME = `${LEGACY_PREFIX}-persistence`;
 const NEW_DB_NAME = `${NEW_PREFIX}-persistence`;
 const STORE_NAME = 'saves';
 const DB_VERSION = 2;
+const OPEN_TIMEOUT_MS = 3000;
 
 interface LegacySaveRecord {
   id?: number;
@@ -61,19 +63,19 @@ function renamedKey(oldKey: string): string | null {
 }
 
 function migrateLocalStorage(): void {
-  const renames: Array<[string, string]> = [];
+  const copies: Array<[string, string]> = [];
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
     if (!key) continue;
     const newKey = renamedKey(key);
-    if (newKey) renames.push([key, newKey]);
+    if (newKey) copies.push([key, newKey]);
   }
-  for (const [oldKey, newKey] of renames) {
+  for (const [oldKey, newKey] of copies) {
     const value = localStorage.getItem(oldKey);
     if (value !== null && localStorage.getItem(newKey) === null) {
       localStorage.setItem(newKey, value);
     }
-    localStorage.removeItem(oldKey);
+    // Keep legacy key read-only for rollback safety
   }
 }
 
@@ -85,7 +87,7 @@ function migrateSessionStorage(): void {
     if (tabId !== null && sessionStorage.getItem(newTabIdKey) === null) {
       sessionStorage.setItem(newTabIdKey, tabId);
     }
-    sessionStorage.removeItem(oldTabIdKey);
+    // Keep legacy session key read-only for rollback safety
   } catch {
     // sessionStorage unavailable
   }
@@ -95,9 +97,12 @@ async function migrateIndexedDB(): Promise<void> {
   if (typeof indexedDB === 'undefined') return;
   if (!(await databaseExists(OLD_DB_NAME))) return;
 
-  const oldDb = await openDb(OLD_DB_NAME);
+  const oldDb = await openExistingDbReadOnly(OLD_DB_NAME);
+  if (!oldDb) return;
+
   let records: LegacySaveRecord[] = [];
   try {
+    if (!oldDb.objectStoreNames.contains(STORE_NAME)) return;
     records = await new Promise<LegacySaveRecord[]>((resolve, reject) => {
       const tx = oldDb.transaction(STORE_NAME, 'readonly');
       const req = tx.objectStore(STORE_NAME).getAll();
@@ -109,7 +114,7 @@ async function migrateIndexedDB(): Promise<void> {
   }
 
   if (records.length > 0) {
-    const newDb = await openDb(NEW_DB_NAME);
+    const newDb = await openTargetDb(NEW_DB_NAME);
     try {
       await new Promise<void>((resolve, reject) => {
         const tx = newDb.transaction(STORE_NAME, 'readwrite');
@@ -125,13 +130,7 @@ async function migrateIndexedDB(): Promise<void> {
       newDb.close();
     }
   }
-
-  await new Promise<void>((resolve) => {
-    const del = indexedDB.deleteDatabase(OLD_DB_NAME);
-    del.onsuccess = () => resolve();
-    del.onerror = () => resolve();
-    del.onblocked = () => resolve();
-  });
+  // Keep legacy IndexedDB database intact and read-only for rollback safety
 }
 
 async function databaseExists(name: string): Promise<boolean> {
@@ -140,23 +139,112 @@ async function databaseExists(name: string): Promise<boolean> {
       const dbs = await indexedDB.databases();
       return dbs.some((db) => db.name === name);
     } catch {
-      // fall through to probe
+      // fall through to non-creating probe
     }
   }
+
+  // Probe without creating an empty database if it does not exist:
+  // aborting inside onupgradeneeded when oldVersion === 0 cancels DB creation.
   return new Promise((resolve) => {
+    let settled = false;
+    const timeoutId = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(false);
+      }
+    }, OPEN_TIMEOUT_MS);
+
+    const finish = (exists: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      resolve(exists);
+    };
+
+    let abortedNewDb = false;
     const req = indexedDB.open(name);
+    req.onupgradeneeded = (event) => {
+      if (event.oldVersion === 0) {
+        abortedNewDb = true;
+        req.transaction?.abort();
+      }
+    };
+    req.onblocked = () => finish(false);
     req.onsuccess = () => {
       const db = req.result;
-      const hasStore = db.objectStoreNames.contains(STORE_NAME);
+      const hasStore = !abortedNewDb && db.objectStoreNames.contains(STORE_NAME);
       db.close();
-      resolve(hasStore);
+      finish(hasStore);
     };
-    req.onerror = () => resolve(false);
+    req.onerror = () => finish(false);
   });
 }
 
-function openDb(name: string): Promise<IDBDatabase> {
+function openExistingDbReadOnly(name: string): Promise<IDBDatabase | null> {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const timeoutId = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error(`Timed out opening legacy IndexedDB "${name}".`));
+      }
+    }, OPEN_TIMEOUT_MS);
+
+    const finish = (cb: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      cb();
+    };
+
+    let abortedNewDb = false;
+    const req = indexedDB.open(name);
+    req.onupgradeneeded = (event) => {
+      if (event.oldVersion === 0) {
+        abortedNewDb = true;
+        req.transaction?.abort();
+      }
+    };
+    req.onblocked = () => {
+      finish(() => reject(new Error(`Opening legacy IndexedDB "${name}" was blocked.`)));
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => db.close();
+      if (settled || abortedNewDb) {
+        db.close();
+        finish(() => resolve(null));
+        return;
+      }
+      finish(() => resolve(db));
+    };
+    req.onerror = () => {
+      if (abortedNewDb) {
+        finish(() => resolve(null));
+        return;
+      }
+      finish(() => reject(req.error ?? new Error(`Failed to open legacy IndexedDB "${name}".`)));
+    };
+  });
+}
+
+function openTargetDb(name: string): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timeoutId = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error(`Timed out opening IndexedDB "${name}".`));
+      }
+    }, OPEN_TIMEOUT_MS);
+
+    const finish = (cb: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      cb();
+    };
+
     const req = indexedDB.open(name, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -171,7 +259,20 @@ function openDb(name: string): Promise<IDBDatabase> {
         });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onblocked = () => {
+      finish(() => reject(new Error(`Opening IndexedDB "${name}" was blocked.`)));
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => db.close();
+      if (settled) {
+        db.close();
+        return;
+      }
+      finish(() => resolve(db));
+    };
+    req.onerror = () => {
+      finish(() => reject(req.error ?? new Error(`Failed to open IndexedDB "${name}".`)));
+    };
   });
 }

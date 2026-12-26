@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { renderFiglet } from '../renderer.ts'
 import { parseFLF } from '../parser.ts'
+import { getFigletFont } from '../fonts/index.ts'
 import type { FigletFont } from '../types.ts'
 
 // Create a minimal test font with height 2
@@ -101,5 +102,18 @@ describe('renderFiglet', () => {
     // Line 1: "/__\/__\" → second A starts at col 4
     expect(result.lines[0]).toBe('/\\  /\\')
     expect(result.lines[1]).toBe('/__\\/__\\')
+  })
+
+  it('splits multiline input into stacked FIGlet rows', () => {
+    const font = makeTestFont()
+    const result = renderFiglet('!\n!', font)
+    expect(result.height).toBe(4)
+    expect(result.lines).toEqual(['|', '|_', '|', '|_'])
+  })
+
+  it('blocks prototype keys in getFigletFont', () => {
+    expect(getFigletFont('constructor')).toBeNull()
+    expect(getFigletFont('toString')).toBeNull()
+    expect(getFigletFont('__proto__')).toBeNull()
   })
 })

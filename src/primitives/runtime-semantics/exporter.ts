@@ -13,7 +13,7 @@ import type {
 export function buildDesignPackage(doc: FigMeDocument, options: RuntimeExportOptions = {}): DesignPackage {
   return buildRegionDesignPackage(doc, {
     includeRenderOracle: options.includeRenderOracle,
-  }) as unknown as DesignPackage;
+  });
 }
 
 export function exportDesignPackageAsJson(doc: FigMeDocument, options: RuntimeExportOptions = {}): string {
@@ -25,12 +25,12 @@ export function exportDesignPackageAsJson(doc: FigMeDocument, options: RuntimeEx
 export function buildRuntimeSemanticsExport(doc: FigMeDocument): RuntimeSemanticsExport {
   const result = buildDesignPackageExport(doc);
   return {
-    manifest: result.package.manifest as RuntimeSemanticsExport['manifest'],
-    tokens: result.package.tokens as RuntimeSemanticsExport['tokens'],
-    components: result.package.components as RuntimeSemanticsExport['components'],
-    screens: result.package.screens as RuntimeSemanticsExport['screens'],
-    bindings: (result.package.bindings ?? {}) as RuntimeSemanticsExport['bindings'],
-    interactions: (result.package.interactions ?? {}) as RuntimeSemanticsExport['interactions'],
+    manifest: result.package.manifest,
+    tokens: result.package.tokens,
+    components: result.package.components,
+    screens: result.package.screens,
+    bindings: result.package.bindings ?? {},
+    interactions: result.package.interactions ?? {},
   };
 }
 

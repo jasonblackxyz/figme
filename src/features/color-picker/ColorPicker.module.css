@@ -67,7 +67,6 @@
     #ff00ff 83%,
     #ff0000 100%
   );
-  outline: none;
   cursor: pointer;
 }
 
@@ -134,7 +133,6 @@
   font-family: var(--font-mono);
   font-size: 11px;
   padding: 3px 6px;
-  outline: none;
 }
 
 .hexInput:focus {
@@ -150,7 +148,6 @@
   font-family: var(--font-mono);
   font-size: 11px;
   padding: 3px 4px;
-  outline: none;
   text-align: center;
 }
 
@@ -213,6 +210,29 @@
   border-color: var(--color-accent);
 }
 
+.tabGroup {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 1px;
+}
+
+.tabDeleteButton {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  color: var(--color-text-dim);
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 1;
+  padding: 1px 3px;
+}
+
+.tabDeleteButton:hover {
+  color: #b91c1c;
+  background: var(--color-surface-raised);
+}
+
 .tabRenameInput {
   background: var(--color-bg);
   border: 1px solid var(--color-accent);
@@ -222,7 +242,6 @@
   font-size: 10px;
   padding: 0 4px;
   width: 60px;
-  outline: none;
 }
 
 /* Swatch grid */
@@ -231,6 +250,37 @@
   flex-wrap: wrap;
   gap: 3px;
   min-height: 24px;
+}
+
+.swatchItem {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.swatchDeleteButton {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 9px;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+}
+
+.swatchItem:hover .swatchDeleteButton,
+.swatchItem:focus-within .swatchDeleteButton {
+  opacity: 1;
 }
 
 .swatch {
@@ -328,7 +378,6 @@
   font-family: var(--font-mono);
   font-size: 10px;
   padding: 2px 6px;
-  outline: none;
 }
 
 .saveNewInput:focus {

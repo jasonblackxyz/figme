@@ -5,6 +5,8 @@ import { hsvToRgb, rgbToHex } from '@primitives/color-utils/conversions.ts';
 interface Props {
   hsv: HSV;
   onChange: (s: number, v: number) => void;
+  onDragStart?: () => void;
+  onDragEnd?: () => void;
 }
 
 const WIDTH = 240;
@@ -48,7 +50,7 @@ function drawCursor(ctx: CanvasRenderingContext2D, s: number, v: number) {
   ctx.stroke();
 }
 
-export function HsvGradient({ hsv, onChange }: Props) {
+export function HsvGradient({ hsv, onChange, onDragStart, onDragEnd }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dragging = useRef(false);
 
@@ -62,12 +64,27 @@ export function HsvGradient({ hsv, onChange }: Props) {
   const handlePointer = useCallback(
     (e: React.PointerEvent) => {
       const rect = canvasRef.current?.getBoundingClientRect();
-      if (!rect) return;
+      if (!rect || rect.width <= 0 || rect.height <= 0) return;
       const s = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
       const v = Math.max(0, Math.min(1, 1 - (e.clientY - rect.top) / rect.height));
       onChange(s, v);
     },
     [onChange],
+  );
+
+  const endDrag = useCallback(
+    (e?: React.PointerEvent) => {
+      if (!dragging.current) return;
+      dragging.current = false;
+      if (e) {
+        const el = e.currentTarget as HTMLElement;
+        if (el.hasPointerCapture?.(e.pointerId)) {
+          el.releasePointerCapture(e.pointerId);
+        }
+      }
+      onDragEnd?.();
+    },
+    [onDragEnd],
   );
 
   return (
@@ -78,15 +95,20 @@ export function HsvGradient({ hsv, onChange }: Props) {
       style={{ width: '100%', height: HEIGHT, cursor: 'crosshair', borderRadius: 3 }}
       onPointerDown={(e) => {
         dragging.current = true;
-        (e.target as HTMLElement).setPointerCapture(e.pointerId);
+        onDragStart?.();
+        try {
+          (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+        } catch {
+          // Synthetic pointer events may not have an active pointerId
+        }
         handlePointer(e);
       }}
       onPointerMove={(e) => {
         if (dragging.current) handlePointer(e);
       }}
-      onPointerUp={() => {
-        dragging.current = false;
-      }}
+      onPointerUp={(e) => endDrag(e)}
+      onPointerCancel={(e) => endDrag(e)}
+      onLostPointerCapture={() => endDrag()}
     />
   );
 }

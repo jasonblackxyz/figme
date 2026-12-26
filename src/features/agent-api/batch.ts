@@ -2,6 +2,7 @@ import { useDocumentStore } from '@stores/documentStore.ts';
 import type { FIGMIIDocument } from '@primitives/document-model/types.ts';
 
 let depth = 0;
+let prevDoc: FIGMIIDocument | null = null;
 let pendingDoc: FIGMIIDocument | null = null;
 
 /**
@@ -42,16 +43,16 @@ export function setPendingDocument(doc: FIGMIIDocument): void {
  *   - Console logger fires once (not N times)
  *   - Subscribers see one state transition
  *
- * On error, pending changes are discarded (transactional rollback) and the error
- * is re-thrown. The document remains unchanged.
+ * On error, pending changes are discarded (transactional rollback) without corrupting
+ * the undo/redo stacks, and the error is re-thrown. The document remains unchanged.
  *
  * Usage from console: FIGMII.batch(() => { FIGMII.addLayer(...); FIGMII.addLayer(...); })
  */
 export function batch(fn: () => void): void {
   if (depth === 0) {
-    const store = useDocumentStore.getState();
-    store.pushUndo();
-    pendingDoc = store.document;
+    const current = useDocumentStore.getState().document;
+    prevDoc = current;
+    pendingDoc = current;
   }
   depth++;
   try {
@@ -59,14 +60,24 @@ export function batch(fn: () => void): void {
   } catch (err) {
     depth--;
     if (depth === 0) {
-      pendingDoc = null; // discard on error
+      prevDoc = null;
+      pendingDoc = null; // discard on error without modifying undo/redo stacks
     }
     throw err;
   }
   depth--;
   if (depth === 0) {
-    const doc = pendingDoc!;
+    const original = prevDoc;
+    const next = pendingDoc;
+    prevDoc = null;
     pendingDoc = null;
-    useDocumentStore.getState().setDocument(doc); // single notification
+    if (next && original && next !== original) {
+      const store = useDocumentStore.getState();
+      useDocumentStore.setState({
+        undoStack: [...store.undoStack.slice(-49), original],
+        redoStack: [],
+      });
+      useDocumentStore.getState().setDocument(next); // single document-change notification
+    }
   }
 }

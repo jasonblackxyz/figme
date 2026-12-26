@@ -28,11 +28,13 @@ function stampBorder(
   bgStyle: StyleKey,
 ): StampBuffer {
   const buffer = createBuffer(width, height);
-  if (width < 2 || height < 2) return buffer;
+  const w = buffer.width;
+  const h = buffer.height;
+  if (w < 2 || h < 2) return buffer;
 
   // Fill interior with bg style
-  for (let r = 1; r < height - 1; r++) {
-    for (let c = 1; c < width - 1; c++) {
+  for (let r = 1; r < h - 1; r++) {
+    for (let c = 1; c < w - 1; c++) {
       buffer.chars[r]![c] = ' ';
       buffer.styles[r]![c] = bgStyle;
     }
@@ -41,30 +43,30 @@ function stampBorder(
   // Top row
   buffer.chars[0]![0] = chars.tl;
   buffer.styles[0]![0] = borderStyle;
-  for (let c = 1; c < width - 1; c++) {
+  for (let c = 1; c < w - 1; c++) {
     buffer.chars[0]![c] = chars.t;
     buffer.styles[0]![c] = borderStyle;
   }
-  buffer.chars[0]![width - 1] = chars.tr;
-  buffer.styles[0]![width - 1] = borderStyle;
+  buffer.chars[0]![w - 1] = chars.tr;
+  buffer.styles[0]![w - 1] = borderStyle;
 
   // Side rows
-  for (let r = 1; r < height - 1; r++) {
+  for (let r = 1; r < h - 1; r++) {
     buffer.chars[r]![0] = chars.l;
     buffer.styles[r]![0] = borderStyle;
-    buffer.chars[r]![width - 1] = chars.r;
-    buffer.styles[r]![width - 1] = borderStyle;
+    buffer.chars[r]![w - 1] = chars.r;
+    buffer.styles[r]![w - 1] = borderStyle;
   }
 
   // Bottom row
-  buffer.chars[height - 1]![0] = chars.bl;
-  buffer.styles[height - 1]![0] = borderStyle;
-  for (let c = 1; c < width - 1; c++) {
-    buffer.chars[height - 1]![c] = chars.b;
-    buffer.styles[height - 1]![c] = borderStyle;
+  buffer.chars[h - 1]![0] = chars.bl;
+  buffer.styles[h - 1]![0] = borderStyle;
+  for (let c = 1; c < w - 1; c++) {
+    buffer.chars[h - 1]![c] = chars.b;
+    buffer.styles[h - 1]![c] = borderStyle;
   }
-  buffer.chars[height - 1]![width - 1] = chars.br;
-  buffer.styles[height - 1]![width - 1] = borderStyle;
+  buffer.chars[h - 1]![w - 1] = chars.br;
+  buffer.styles[h - 1]![w - 1] = borderStyle;
 
   return buffer;
 }
@@ -107,12 +109,12 @@ export function stampSectionFrame(
 ): StampBuffer {
   const buffer = stampBorder(rect.width, rect.height, BORDER_CHARS.section, borderStyle, bgStyle);
 
-  if (title && rect.width >= 6) {
-    const maxTitleLen = rect.width - 5; // "┌─ " + title + " ─┐" → 5 chars for frame
-    let displayTitle = title;
-    if (displayTitle.length > maxTitleLen) {
-      displayTitle = displayTitle.slice(0, maxTitleLen - 1) + '…';
-    }
+  if (title && buffer.width >= 6 && buffer.height >= 2) {
+    const maxTitleLen = buffer.width - 5; // "┌─ " + title + " ─┐" → 5 chars for frame
+    const titleChars = Array.from(title);
+    const displayChars = titleChars.length > maxTitleLen
+      ? [...titleChars.slice(0, Math.max(0, maxTitleLen - 1)), '…']
+      : titleChars;
 
     // Write "─ title ─" into top row starting at col 1
     const startCol = 1;
@@ -122,19 +124,19 @@ export function stampSectionFrame(
     buffer.styles[0]![startCol + 1] = borderStyle;
 
     const tStyle = titleStyle ?? borderStyle;
-    for (let i = 0; i < displayTitle.length; i++) {
+    for (let i = 0; i < displayChars.length; i++) {
       const c = startCol + 2 + i;
-      if (c >= rect.width - 1) break;
-      buffer.chars[0]![c] = displayTitle[i]!;
+      if (c >= buffer.width - 1) break;
+      buffer.chars[0]![c] = displayChars[i]!;
       buffer.styles[0]![c] = tStyle;
     }
 
-    const afterTitle = startCol + 2 + displayTitle.length;
-    if (afterTitle < rect.width - 1) {
+    const afterTitle = startCol + 2 + displayChars.length;
+    if (afterTitle < buffer.width - 1) {
       buffer.chars[0]![afterTitle] = ' ';
       buffer.styles[0]![afterTitle] = borderStyle;
     }
-    if (afterTitle + 1 < rect.width - 1) {
+    if (afterTitle + 1 < buffer.width - 1) {
       buffer.chars[0]![afterTitle + 1] = '─';
       buffer.styles[0]![afterTitle + 1] = borderStyle;
     }
@@ -151,9 +153,24 @@ export function stampDivider(
   styleKey: StyleKey,
 ): StampBuffer {
   const buffer = createBuffer(width, 1);
-  for (let c = 0; c < width; c++) {
+  for (let c = 0; c < buffer.width; c++) {
     buffer.chars[0]![c] = '─';
     buffer.styles[0]![c] = styleKey;
+  }
+  return buffer;
+}
+
+/**
+ * Stamp a vertical divider line using │ characters.
+ */
+export function stampVerticalDivider(
+  height: number,
+  styleKey: StyleKey,
+): StampBuffer {
+  const buffer = createBuffer(1, height);
+  for (let r = 0; r < buffer.height; r++) {
+    buffer.chars[r]![0] = '│';
+    buffer.styles[r]![0] = styleKey;
   }
   return buffer;
 }
@@ -167,18 +184,18 @@ export function stampHorizontalDivider(
   styleKey: StyleKey,
 ): StampBuffer {
   const buffer = createBuffer(width, 1);
-  if (width < 2) return buffer;
+  if (buffer.width < 2) return buffer;
 
   buffer.chars[0]![0] = '╟';
   buffer.styles[0]![0] = styleKey;
 
-  for (let c = 1; c < width - 1; c++) {
+  for (let c = 1; c < buffer.width - 1; c++) {
     buffer.chars[0]![c] = '─';
     buffer.styles[0]![c] = styleKey;
   }
 
-  buffer.chars[0]![width - 1] = '╢';
-  buffer.styles[0]![width - 1] = styleKey;
+  buffer.chars[0]![buffer.width - 1] = '╢';
+  buffer.styles[0]![buffer.width - 1] = styleKey;
 
   return buffer;
 }
@@ -193,9 +210,10 @@ export function stampFill(
   styleKey: StyleKey,
 ): StampBuffer {
   const buffer = createBuffer(width, height);
-  for (let r = 0; r < height; r++) {
-    for (let c = 0; c < width; c++) {
-      buffer.chars[r]![c] = char;
+  const fillChar = Array.from(char)[0] ?? ' ';
+  for (let r = 0; r < buffer.height; r++) {
+    for (let c = 0; c < buffer.width; c++) {
+      buffer.chars[r]![c] = fillChar;
       buffer.styles[r]![c] = styleKey;
     }
   }

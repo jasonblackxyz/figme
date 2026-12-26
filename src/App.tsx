@@ -21,7 +21,6 @@ import { useUiStore } from '@stores/uiStore.ts';
 import { useViewportStore } from '@stores/viewportStore.ts';
 import { useToolStore, isToolAllowedInInterfaceMode } from '@stores/toolStore.ts';
 import { AgentBriefing } from '@renderer/AgentBriefing.tsx';
-import { AppErrorBoundary } from '@renderer/AppErrorBoundary.tsx';
 import styles from './styles/layout.module.css';
 
 export function App() {
@@ -41,7 +40,6 @@ export function App() {
     setTimeout(() => { cleanupStaleTabs().catch(() => {}); }, 5000);
   }, []);
 
-  const document = useDocumentStore((s) => s.document);
   const specViewOpen = useUiStore((s) => s.specViewOpen);
   const toggleSpecView = useUiStore((s) => s.toggleSpecView);
   const exportDialogOpen = useUiStore((s) => s.exportDialogOpen);
@@ -89,15 +87,13 @@ export function App() {
   const shellClassName = `${styles.shell} ${interfaceMode === 'ai' ? styles.shellAi : styles.shellHuman}`;
 
   return (
-    <AppErrorBoundary>
     <div
       id="app-root"
       className={shellClassName}
       style={{ gridTemplateColumns: gridColumns }}
-      aria-describedby="figmii-agent-briefing"
     >
-      <AgentBriefing document={document} />
-      <header className={styles.topBar} data-component="shell-topbar">
+      <AgentBriefing />
+      <header className={styles.topBar} data-component="shell-topbar" aria-label="Workspace controls">
         <button
           className={styles.modeSwitch}
           onClick={toggleInterfaceMode}
@@ -153,12 +149,12 @@ export function App() {
         </div>
       </header>
       {interfaceMode === 'human' ? (
-        <header className={styles.toolbar}>
+        <header className={styles.toolbar} aria-label="Drawing tools">
           <Toolbar />
         </header>
       ) : null}
       {interfaceMode === 'human' ? (
-        <aside className={styles.layersPanel}>
+        <aside className={styles.layersPanel} aria-label="Layers panel">
           {layersPanelOpen ? (
             <LayersPanel />
           ) : (
@@ -178,11 +174,11 @@ export function App() {
           )}
         </aside>
       ) : null}
-      <main className={styles.canvas}>
+      <main className={styles.canvas} aria-label="Design canvas">
         <CanvasViewport />
       </main>
       {interfaceMode === 'human' ? (
-        <aside className={styles.propertiesPanel}>
+        <aside className={styles.propertiesPanel} aria-label="Properties panel">
           {propertiesPanelOpen ? (
             <PropertiesPanel />
           ) : (
@@ -209,6 +205,5 @@ export function App() {
       <ClearCanvasDialog visible={clearCanvasDialogOpen} onClose={toggleClearCanvasDialog} />
       <LabelPicker />
     </div>
-    </AppErrorBoundary>
   );
 }

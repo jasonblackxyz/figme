@@ -1,10 +1,18 @@
 import type { ToolHandler } from './types.ts';
-import type { GridPosition } from '@primitives/grid-engine/types.ts';
+import type { GridPosition, GridRect } from '@primitives/grid-engine/types.ts';
 import { useDocumentStore } from '@stores/documentStore.ts';
 import { useUiStore } from '@stores/uiStore.ts';
 import { addLayer } from '@primitives/document-model/operations.ts';
 
 let dragStart: GridPosition | null = null;
+let lastPreviewRect: GridRect | null = null;
+
+export function cancelDividerTool(): void {
+  dragStart = null;
+  lastPreviewRect = null;
+  useUiStore.getState().setIsDragging(false);
+  useUiStore.getState().setDrawingPreview(null);
+}
 
 export function computeDividerRect(start: GridPosition, current: GridPosition) {
   const dx = Math.abs(current.col - start.col);
@@ -30,12 +38,23 @@ export function computeDividerRect(start: GridPosition, current: GridPosition) {
 export const dividerTool: ToolHandler = {
   onPointerDown(gridPos: GridPosition, _event: PointerEvent) {
     dragStart = gridPos;
+    lastPreviewRect = null;
     useUiStore.getState().setIsDragging(true);
   },
 
   onPointerMove(gridPos: GridPosition, _event: PointerEvent) {
     if (!dragStart) return;
     const rect = computeDividerRect(dragStart, gridPos);
+    if (
+      lastPreviewRect &&
+      lastPreviewRect.col === rect.col &&
+      lastPreviewRect.row === rect.row &&
+      lastPreviewRect.width === rect.width &&
+      lastPreviewRect.height === rect.height
+    ) {
+      return;
+    }
+    lastPreviewRect = rect;
     useUiStore.getState().setDrawingPreview({ rect, kind: 'divider' });
   },
 
@@ -61,9 +80,7 @@ export const dividerTool: ToolHandler = {
       }
     }
 
-    dragStart = null;
-    useUiStore.getState().setIsDragging(false);
-    useUiStore.getState().setDrawingPreview(null);
+    cancelDividerTool();
   },
 
   cursor: 'crosshair',

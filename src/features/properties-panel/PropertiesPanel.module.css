@@ -106,7 +106,6 @@
   font-family: var(--font-mono);
   font-size: 12px;
   padding: 3px 6px;
-  outline: none;
 }
 
 .fieldInput:focus {
@@ -124,7 +123,6 @@
     transparent 0%,
     var(--color-text) 100%
   );
-  outline: none;
   cursor: pointer;
   border: 1px solid var(--color-border);
 }
@@ -160,7 +158,6 @@
   font-family: var(--font-mono);
   font-size: 12px;
   padding: 3px 6px;
-  outline: none;
 }
 
 .inlineGroup {
@@ -177,7 +174,6 @@
   font-family: var(--font-mono);
   font-size: 12px;
   padding: 3px 6px;
-  outline: none;
   text-align: center;
 }
 
@@ -217,7 +213,6 @@
   font-family: var(--font-mono);
   font-size: 12px;
   padding: 6px;
-  outline: none;
   resize: vertical;
 }
 

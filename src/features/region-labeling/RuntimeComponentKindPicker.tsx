@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import {
   RUNTIME_TIER_1_COMPONENT_KINDS,
   RUNTIME_TIER_2_COMPONENT_KINDS,
@@ -44,11 +44,13 @@ export function RuntimeComponentKindPicker({
   const [query, setQuery] = useState<string>(value);
   const [open, setOpen] = useState(false);
   const [activeValue, setActiveValue] = useState<RuntimeComponentKind>(value);
+  const [syncedValue, setSyncedValue] = useState<RuntimeComponentKind>(value);
 
-  useEffect(() => {
+  if (syncedValue !== value) {
+    setSyncedValue(value);
     setQuery(value);
     setActiveValue(value);
-  }, [value]);
+  }
 
   const filteredGroups = useMemo(() => {
     const normalized = query.trim().toLowerCase();
@@ -112,9 +114,13 @@ export function RuntimeComponentKindPicker({
               commit(flatKinds.includes(activeValue) ? activeValue : flatKinds[0]!);
             }
           } else if (event.key === 'Escape') {
-            setQuery(value);
-            setActiveValue(value);
-            setOpen(false);
+            if (open) {
+              event.preventDefault();
+              event.stopPropagation();
+              setQuery(value);
+              setActiveValue(value);
+              setOpen(false);
+            }
           }
         }}
         onBlur={() => {

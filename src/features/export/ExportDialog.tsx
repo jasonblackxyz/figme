@@ -188,7 +188,17 @@ export function ExportDialog({ visible, onClose }: ExportDialogProps) {
 
   if (!visible) return null;
   if (mode === 'runtime') {
-    return <ExportPrepMode visible={visible} onClose={onClose} />;
+    return (
+      <ExportPrepMode
+        visible={visible}
+        onClose={onClose}
+        designName={designName.trim() || doc.name || 'Untitled'}
+        selectedPageIds={selectedPageIds}
+        strict={strictDesignPackage}
+        includeRenderOracle={includeRenderOracle}
+        onBack={() => setMode('bundle')}
+      />
+    );
   }
 
   const selectedFormatCount = FORMAT_OPTIONS.filter((option) => formatSelections[option.id]).length;
@@ -216,7 +226,8 @@ export function ExportDialog({ visible, onClose }: ExportDialogProps) {
             type="button"
             className={styles.secondaryButton}
             onClick={() => setMode('runtime')}
-            disabled={isExporting}
+            disabled={isExporting || selectedPageIds.length === 0}
+            title="Inspect and edit runtime screen regions with the current Design Package options"
           >
             Runtime export
           </button>

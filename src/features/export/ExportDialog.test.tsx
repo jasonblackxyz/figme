@@ -152,4 +152,20 @@ describe('ExportDialog', () => {
     });
     expect(onClose).toHaveBeenCalled();
   });
+
+  it('carries Design Package strict and render oracle options into Runtime export prep mode', () => {
+    useDocumentStore.setState({
+      document: makeDesignPackageDocument(),
+      undoStack: [],
+      redoStack: [],
+    });
+    render(<ExportDialog visible onClose={vi.fn()} />);
+
+    fireEvent.click(screen.getByLabelText('Include render oracle in Design Package'));
+    fireEvent.click(screen.getByRole('button', { name: 'Runtime export' }));
+
+    expect(screen.getByRole('dialog', { name: 'Runtime export preparation' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Strict validation')).toBeChecked();
+    expect(screen.getByLabelText('Include render oracle')).toBeChecked();
+  });
 });

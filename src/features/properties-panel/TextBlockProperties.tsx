@@ -32,6 +32,25 @@ function applyPropsUpdate(layerId: string, propUpdates: Partial<TBProps>) {
   });
 }
 
+function applyTextColor(layerId: string, hex: string, options?: { skipUndo?: boolean }) {
+  const docStore = useDocumentStore.getState();
+  const doc = docStore.document;
+  const page = doc.pages.find(p => p.id === doc.activePageId);
+  if (!page) return;
+  const existing = page.layers[layerId];
+  if (!existing) return;
+  const nextColors = { ...existing.customColors, color: hex };
+  if (options?.skipUndo) {
+    const updatedPage = updateLayer(page, layerId, { customColors: nextColors });
+    docStore.setDocument({
+      ...doc,
+      pages: doc.pages.map(p => p.id === page.id ? updatedPage : p),
+    });
+    return;
+  }
+  docStore.updateLayerColors(layerId, nextColors);
+}
+
 export function TextBlockProperties({ layer }: Props) {
   const props = layer.properties as TBProps;
   const doc = useDocumentStore(s => s.document);
@@ -47,11 +66,8 @@ export function TextBlockProperties({ layer }: Props) {
           label="Text Color"
           color={layer.customColors?.color ?? textColor}
           pickerId={`text-color-${layer.id}`}
-          onChange={(hex) => {
-            useDocumentStore.getState().updateLayerColors(layer.id, {
-              ...layer.customColors,
-              color: hex,
-            });
+          onChange={(hex: string, options?: { skipUndo?: boolean }) => {
+            applyTextColor(layer.id, hex, options);
           }}
           onReset={() => {
             const cc = layer.customColors;

@@ -17,7 +17,7 @@
   --color-surface-raised: #d8d8e0;
   --color-border: #c0c0cc;
   --color-text: #1a1a2e;
-  --color-text-dim: #6b6b80;
+  --color-text-dim: #525266;
   --color-accent: #2563eb;
   --color-accent-dim: #dbeafe;
 }
@@ -32,4 +32,20 @@ html, body, #root {
   font-family: var(--font-mono);
   font-size: var(--font-size-base);
   line-height: var(--line-height-base);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

@@ -115,4 +115,15 @@ describe('PropertiesPanel', () => {
     render(<PropertiesPanel />);
     expect(screen.queryByText('Border Box')).not.toBeInTheDocument();
   });
+
+  it('displays customColors.bg in BorderBoxProperties Fill swatch', () => {
+    const { bbLayerId } = setupDocWithLayers();
+    useDocumentStore.getState().updateLayerColors(bbLayerId, { bg: '#112233' });
+    useUiStore.setState({ selectedLayerIds: [bbLayerId] });
+
+    render(<PropertiesPanel />);
+    const fillSwatch = document.querySelector(`[data-property="color-fill-${bbLayerId}"]`) as HTMLButtonElement;
+    expect(fillSwatch).toBeInTheDocument();
+    expect(fillSwatch.style.backgroundColor).toBe('rgb(17, 34, 51)');
+  });
 });

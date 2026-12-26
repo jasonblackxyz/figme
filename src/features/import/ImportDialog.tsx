@@ -10,6 +10,7 @@ interface ImportDialogProps {
 }
 
 export function ImportDialog({ visible, onClose }: ImportDialogProps) {
+  const pushUndo = useDocumentStore((s) => s.pushUndo);
   const setDocument = useDocumentStore((s) => s.setDocument);
   const appendImportedDocuments = useDocumentStore((s) => s.appendImportedDocuments);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -91,6 +92,7 @@ export function ImportDialog({ visible, onClose }: ImportDialogProps) {
       const file = await pickImportFile();
       if (!file) return false;
       const doc = await parseImportFile(file);
+      pushUndo();
       setDocument(doc);
       return true;
     });

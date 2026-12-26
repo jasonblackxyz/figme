@@ -204,4 +204,32 @@ describe('createExportBundle', () => {
 
     expect(exportedGridSpec.pages[0]!.buffer).toBeDefined();
   });
+
+  it('deduplicates colliding page folder names with -2, -3 suffixes', async () => {
+    const date = new Date('2026-04-22T15:30:00Z');
+    const doc = makeDocument();
+    const dupDoc: FIGMIIDocument = {
+      ...doc,
+      pages: [
+        { ...doc.pages[0]!, id: 'p1', name: 'Home' },
+        { ...doc.pages[1]!, id: 'p2', name: 'Home' },
+        { ...doc.pages[1]!, id: 'p3', name: 'home' },
+      ],
+    };
+
+    const { blob } = await createExportBundle(dupDoc, {
+      designName: 'Circuit',
+      selectedPageIds: ['p1', 'p2', 'p3'],
+      formats: ['figmii'],
+      includeBuffer: false,
+      date,
+    });
+
+    const zip = await loadZip(blob);
+    const base = buildPageExportBaseName('Circuit', 'Home', date);
+    const baseLower = buildPageExportBaseName('Circuit', 'home', date);
+    expect(zip.file(`${base}/${base}.figmii`)).not.toBeNull();
+    expect(zip.file(`${base}-2/${base}-2.figmii`)).not.toBeNull();
+    expect(zip.file(`${baseLower}-3/${baseLower}-3.figmii`)).not.toBeNull();
+  });
 });

@@ -1,4 +1,8 @@
-import { useViewportStore, computeAutoFitZoom } from '@stores/viewportStore.ts';
+import {
+  useViewportStore,
+  computeAutoFitZoom,
+  clearViewportMeasurementCaches,
+} from '@stores/viewportStore.ts';
 import { useDocumentStore } from '@stores/documentStore.ts';
 import { createEmptyDocument } from '@primitives/document-model/operations.ts';
 
@@ -142,6 +146,27 @@ describe('viewportStore', () => {
 
       useViewportStore.getState().setCursorGridPos(null);
       expect(useViewportStore.getState().cursorGridPos).toBeNull();
+    });
+
+    it('deduplicates identical cursor grid position updates', () => {
+      const listener = vi.fn();
+      const unsub = useViewportStore.subscribe(listener);
+
+      useViewportStore.getState().setCursorGridPos({ col: 4, row: 7 });
+      useViewportStore.getState().setCursorGridPos({ col: 4, row: 7 });
+      useViewportStore.getState().setCursorGridPos(null);
+      useViewportStore.getState().setCursorGridPos(null);
+
+      expect(listener).toHaveBeenCalledTimes(2);
+      unsub();
+    });
+
+    it('recomputes effective grid config after clearing measurement caches', () => {
+      const before = useViewportStore.getState().getEffectiveGridConfig();
+      clearViewportMeasurementCaches();
+      const after = useViewportStore.getState().getEffectiveGridConfig();
+      expect(after).not.toBe(before);
+      expect(after).toEqual(before);
     });
   });
 

@@ -56,7 +56,7 @@ export function RegionOverlay({ gridConfig, panX, panY }: RegionOverlayProps) {
   }, [activePage]);
 
   const isPaintTool = activeTool === 'region-paint';
-  const isRegionsClickable = isPaintTool || selectionMode === 'regions';
+  const isRegionsClickable = !isPaintTool && selectionMode === 'regions';
   const showRegions = overlayVisible || isPaintTool;
   const filteredRegions = useMemo(() => {
     const kindFilters = new Set(filters.componentKinds);

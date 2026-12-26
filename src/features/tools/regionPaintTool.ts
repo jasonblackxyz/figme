@@ -5,6 +5,12 @@ import { useDocumentStore } from '@stores/documentStore.ts';
 import { boundingRectFromCells, computeExclude } from '@primitives/document-model/regionShape.ts';
 
 let isPainting = false;
+let lastPaintedKey: string | null = null;
+
+export function cancelRegionPaintTool(): void {
+  isPainting = false;
+  lastPaintedKey = null;
+}
 
 function effectiveMode(altKey: boolean, shiftKey: boolean): 'add' | 'erase' {
   const stored = useUiStore.getState().regionPaintMode;
@@ -58,17 +64,21 @@ export const regionPaintTool: ToolHandler = {
     const ui = useUiStore.getState();
     ensureDraftStarted(ui.regionDraftTargetId);
     const mode = effectiveMode(event.altKey, event.shiftKey);
+    lastPaintedKey = `${gridPos.row},${gridPos.col}:${mode}`;
     paintAt(gridPos, mode);
   },
 
   onPointerMove(gridPos: GridPosition, event: PointerEvent) {
     if (!isPainting) return;
     const mode = effectiveMode(event.altKey, event.shiftKey);
+    const key = `${gridPos.row},${gridPos.col}:${mode}`;
+    if (key === lastPaintedKey) return;
+    lastPaintedKey = key;
     paintAt(gridPos, mode);
   },
 
   onPointerUp(_gridPos: GridPosition, _event: PointerEvent) {
-    isPainting = false;
+    cancelRegionPaintTool();
   },
 
   onKeyDown(event: KeyboardEvent) {

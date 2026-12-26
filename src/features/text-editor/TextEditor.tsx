@@ -21,11 +21,13 @@ export function TextEditor() {
   const getConfig = useViewportStore((s) => s.getEffectiveGridConfig);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const originalHeightRef = useRef<number>(0);
+  const hasPushedUndoRef = useRef<boolean>(false);
 
   const activePage = doc.pages.find(p => p.id === doc.activePageId);
   const layer = editingLayerId && activePage ? activePage.layers[editingLayerId] : undefined;
 
   useEffect(() => {
+    hasPushedUndoRef.current = false;
     if (layer && textareaRef.current) {
       originalHeightRef.current = layer.rect.height;
       textareaRef.current.focus();
@@ -51,6 +53,11 @@ export function TextEditor() {
     const currentDoc = docStore.document;
     const page = currentDoc.pages.find(p => p.id === currentDoc.activePageId);
     if (!page) return;
+
+    if (!hasPushedUndoRef.current) {
+      docStore.pushUndo();
+      hasPushedUndoRef.current = true;
+    }
 
     const flowResult = computeTextFlow({
       content: newContent,

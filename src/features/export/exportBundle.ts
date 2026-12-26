@@ -94,11 +94,13 @@ export async function createExportBundle(
 
   const exportDate = options.date ?? new Date();
   const zip = new JSZip();
+  const usedBaseNames = new Set<string>();
 
   for (const page of selectedPages) {
     const pageDoc = createSinglePageDocument(doc, page, designName);
     const context = createPageExportContext(pageDoc, page);
-    const baseName = buildPageExportBaseName(designName, page.name, exportDate);
+    const rawBaseName = buildPageExportBaseName(designName, page.name, exportDate);
+    const baseName = deduplicateFolderName(rawBaseName, usedBaseNames);
     const pageFolder = zip.folder(baseName);
 
     if (!pageFolder) {
@@ -152,6 +154,20 @@ export async function createExportBundle(
     blob,
     filename: buildZipExportName(designName, exportDate),
   };
+}
+
+function deduplicateFolderName(baseName: string, usedLower: Set<string>): string {
+  if (!usedLower.has(baseName.toLowerCase())) {
+    usedLower.add(baseName.toLowerCase());
+    return baseName;
+  }
+  let suffix = 2;
+  while (usedLower.has(`${baseName}-${suffix}`.toLowerCase())) {
+    suffix += 1;
+  }
+  const unique = `${baseName}-${suffix}`;
+  usedLower.add(unique.toLowerCase());
+  return unique;
 }
 
 function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {

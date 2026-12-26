@@ -1,6 +1,7 @@
-import { render } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { act, render } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEmptyDocument } from '@primitives/document-model/operations.ts';
+import { useDocumentStore } from '@stores/documentStore.ts';
 import { useUiStore } from '@stores/uiStore.ts';
 import { AgentBriefing } from './AgentBriefing.tsx';
 
@@ -10,6 +11,7 @@ function readBriefing() {
   return JSON.parse(el!.textContent ?? '{}') as {
     mode: 'full' | 'raw';
     interfaceMode: 'ai' | 'human';
+    document: { name: string };
     api: { convenience: string[] };
     canvasSize: { default: { cols: number; rows: number } };
   };
@@ -18,6 +20,15 @@ function readBriefing() {
 describe('AgentBriefing', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
+    useDocumentStore.setState({
+      document: createEmptyDocument('Store Doc'),
+      undoStack: [],
+      redoStack: [],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('renders the AI-safe raw briefing in AI mode', () => {
@@ -62,5 +73,66 @@ describe('AgentBriefing', () => {
       expect(briefing.regionLabeling?.api?.bulk?.some((s) => s.includes('labelByLayerBounds'))).toBe(true);
       expect(briefing.regionLabeling?.api?.validation?.some((s) => s.includes('validateRegions'))).toBe(true);
     }
+  });
+
+  it('escapes script breakout characters (<, >, U+2028, U+2029) in both JSON script tags', () => {
+    useUiStore.setState({ interfaceMode: 'human' });
+    const payload = '</script><img src=x onerror=alert(1)>\u2028\u2029';
+    render(<AgentBriefing document={createEmptyDocument(payload)} />);
+
+    const briefingEl = document.getElementById('figmii-agent-briefing');
+    const docEl = document.querySelector('[data-spec="full-document"]');
+
+    expect(briefingEl?.textContent).not.toContain('</script>');
+    expect(briefingEl?.textContent).not.toContain('<');
+    expect(briefingEl?.textContent).not.toContain('>');
+    expect(briefingEl?.textContent).not.toContain('\u2028');
+    expect(briefingEl?.textContent).not.toContain('\u2029');
+
+    expect(docEl?.textContent).not.toContain('</script>');
+    expect(docEl?.textContent).not.toContain('<');
+    expect(docEl?.textContent).not.toContain('>');
+    expect(docEl?.textContent).not.toContain('\u2028');
+    expect(docEl?.textContent).not.toContain('\u2029');
+
+    expect(readBriefing().document.name).toBe(payload);
+    expect((JSON.parse(docEl!.textContent ?? '{}') as { name: string }).name).toBe(payload);
+  });
+
+  it('subscribes directly to useDocumentStore when document prop is omitted', () => {
+    useUiStore.setState({ interfaceMode: 'ai' });
+    render(<AgentBriefing />);
+
+    expect(readBriefing().document.name).toBe('Store Doc');
+
+    act(() => {
+      useDocumentStore.getState().setDocument(createEmptyDocument('Updated In Store'));
+    });
+
+    expect(readBriefing().document.name).toBe('Updated In Store');
+    const docEl = document.querySelector('[data-spec="full-document"]');
+    expect((JSON.parse(docEl!.textContent ?? '{}') as { name: string }).name).toBe('Updated In Store');
+  });
+
+  it('supports debouncing JSON serialization when debounceMs > 0', () => {
+    vi.useFakeTimers();
+    useUiStore.setState({ interfaceMode: 'ai' });
+    render(<AgentBriefing debounceMs={100} />);
+
+    expect(readBriefing().document.name).toBe('Store Doc');
+
+    act(() => {
+      useDocumentStore.getState().setDocument(createEmptyDocument('Draft 1'));
+      useDocumentStore.getState().setDocument(createEmptyDocument('Draft 2'));
+    });
+
+    // Still showing initial snapshot before debounce fires
+    expect(readBriefing().document.name).toBe('Store Doc');
+
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+
+    expect(readBriefing().document.name).toBe('Draft 2');
   });
 });

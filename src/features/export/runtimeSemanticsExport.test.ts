@@ -128,4 +128,63 @@ describe('runtime semantic exports', () => {
     });
     expect(JSON.parse(runtimeText).regions[0].props.label).toBe('A&B </script>');
   });
+
+  it('hardens HTML export with CSP, safe CSS colors/metrics, attr escaping, and Object.hasOwn palette lookups', () => {
+    const base = createEmptyDocument('XSS Test');
+    const page = base.pages[0]!;
+    const poisonedDoc: FigMeDocument = {
+      ...base,
+      palette: {
+        ...base.palette,
+        bg: {
+          color: '#fff; background:url(javascript:alert(1))',
+          bg: 'red; } body { background:url(evil) } .x {',
+        },
+        text: {
+          color: '#112233',
+          bg: 'transparent',
+          fontWeight: '700; color:red' as unknown as number,
+        },
+      },
+      pages: [{
+        ...page,
+        regions: {
+          r1: {
+            id: "r1' onclick='alert(1)",
+            semanticId: 'a&b<c>"d\'e',
+            componentKind: 'frame',
+            shape: { rect: { col: 1, row: 1, width: 5, height: 2 } },
+          },
+        },
+        regionOrder: ["r1' onclick='alert(1)"],
+      }],
+    };
+
+    const gridConfig = {
+      ...base.gridConfig,
+      fontSize: Number.NaN,
+      lineHeight: -5,
+    };
+    const buffer = {
+      width: 2,
+      height: 1,
+      chars: [['A', 'B']],
+      styles: [['toString', 'text'] as unknown as ('bg' | 'text')[]],
+    };
+
+    const html = exportAsHtml(poisonedDoc, buffer, gridConfig, {
+      '0,0': { color: 'expression(alert(1))', bg: 'rgba(10, 20, 30, 0.5)' },
+    });
+
+    expect(html).toContain('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\';">');
+    expect(html).not.toContain('javascript:alert');
+    expect(html).not.toContain('expression(alert');
+    expect(html).not.toContain('background:url(evil)');
+    expect(html).not.toContain('font-weight:700; color:red');
+    expect(html).toContain('background: #000000;');
+    expect(html).toContain('font-size: 14px;');
+    expect(html).toContain('line-height: 1.35;');
+    expect(html).toContain('data-region-id="r1&#39; onclick=&#39;alert(1)"');
+    expect(html).toContain('data-semantic-id="a&amp;b&lt;c&gt;&quot;d&#39;e"');
+  });
 });

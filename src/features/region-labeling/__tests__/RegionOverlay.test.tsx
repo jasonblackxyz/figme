@@ -1,6 +1,8 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { RegionOverlay } from '@features/region-labeling/RegionOverlay.tsx';
+import { regionColorForKind } from '@features/region-labeling/regionColors.ts';
+import { RUNTIME_COMPONENT_KINDS } from '@primitives/document-model/types.ts';
 import { useDocumentStore } from '@stores/documentStore.ts';
 import { useUiStore } from '@stores/uiStore.ts';
 import { useToolStore } from '@stores/toolStore.ts';
@@ -118,5 +120,34 @@ describe('RegionOverlay', () => {
     useUiStore.setState({ regionOverlayVisible: false });
     render(<RegionOverlay gridConfig={gridConfig as never} panX={0} panY={0} />);
     expect(screen.queryByLabelText(/Region header/)).not.toBeInTheDocument();
+  });
+
+  it('disables pointer events on existing regions during region-paint mode', () => {
+    setupDocWithRegions();
+    useToolStore.setState({ activeTool: 'region-paint' });
+    useUiStore.setState({ canvasSelectionMode: 'regions' });
+    render(<RegionOverlay gridConfig={gridConfig as never} panX={0} panY={0} />);
+    const button = screen.getByLabelText(/Region header · frame/) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.style.pointerEvents).toBe('none');
+  });
+
+  it('uses >= 4.5:1 WCAG contrast against white text for every region color badge', () => {
+    const channelLuminance = (hexByte: number) => {
+      const s = hexByte / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    };
+    const contrastWithWhite = (hex: string) => {
+      const r = parseInt(hex.slice(1, 3), 16);
+      const g = parseInt(hex.slice(3, 5), 16);
+      const b = parseInt(hex.slice(5, 7), 16);
+      const lum = 0.2126 * channelLuminance(r) + 0.7152 * channelLuminance(g) + 0.0722 * channelLuminance(b);
+      return 1.05 / (lum + 0.05);
+    };
+
+    for (const kind of RUNTIME_COMPONENT_KINDS) {
+      const color = regionColorForKind(kind);
+      expect(contrastWithWhite(color), `${kind} (${color})`).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });

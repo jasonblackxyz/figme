@@ -29,6 +29,7 @@ import {
   isLegacyMigrated,
   cleanupLegacySaves,
 } from '@features/file-io/staleCleanup.ts';
+import { claimTabLock } from '@features/file-io/tabSession.ts';
 import {
   createEmptyDocument,
   updateLayer,
@@ -59,6 +60,8 @@ import {
 import { mergeImportedDocuments } from '@features/import/importMerge.ts';
 import { useUiStore } from '@stores/uiStore.ts';
 
+export type PersistenceStatus = 'hydrating' | 'ready' | 'error';
+
 interface CellCoord {
   row: number;
   col: number;
@@ -72,6 +75,9 @@ interface DocumentState {
   document: FIGMIIDocument;
   undoStack: FIGMIIDocument[];
   redoStack: FIGMIIDocument[];
+  persistenceStatus: PersistenceStatus;
+  isDirty: boolean;
+  mutationVersion: number;
   setDocument: (doc: FIGMIIDocument) => void;
   initializeFromPersistence: (tabId: string) => Promise<void>;
   undo: () => void;
@@ -162,33 +168,102 @@ function buildOverrideMap(
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
+/**
+ * Prune stale layer/region references from uiStore whenever the active document changes.
+ * Prevents dangling editingLayerId/selectedLayerIds from locking out keyboard shortcuts.
+ */
+function reconcileUiSelection(doc: FIGMIIDocument): void {
+  const activePage = doc.pages.find((p) => p.id === doc.activePageId);
+  const ui = useUiStore.getState();
+
+  const nextSelectedLayerIds = activePage
+    ? ui.selectedLayerIds.filter((id) => Object.hasOwn(activePage.layers, id))
+    : [];
+  const nextSelectedRegionId = ui.selectedRegionId && activePage?.regions && Object.hasOwn(activePage.regions, ui.selectedRegionId)
+    ? ui.selectedRegionId
+    : null;
+  const nextEditingLayerId = ui.editingLayerId && activePage && Object.hasOwn(activePage.layers, ui.editingLayerId)
+    ? ui.editingLayerId
+    : null;
+  const nextHoveredLayerId = ui.hoveredLayerId && activePage && Object.hasOwn(activePage.layers, ui.hoveredLayerId)
+    ? ui.hoveredLayerId
+    : null;
+
+  const selectedLayersChanged = nextSelectedLayerIds.length !== ui.selectedLayerIds.length;
+  const selectedRegionChanged = nextSelectedRegionId !== ui.selectedRegionId;
+  const editingChanged = nextEditingLayerId !== ui.editingLayerId;
+  const hoveredChanged = nextHoveredLayerId !== ui.hoveredLayerId;
+
+  if (selectedLayersChanged || selectedRegionChanged || editingChanged || hoveredChanged) {
+    useUiStore.setState({
+      ...(selectedLayersChanged ? { selectedLayerIds: nextSelectedLayerIds } : {}),
+      ...(selectedRegionChanged
+        ? { selectedRegionId: nextSelectedRegionId, selectedRuntimeAnnotationId: nextSelectedRegionId }
+        : {}),
+      ...(editingChanged ? { editingLayerId: nextEditingLayerId } : {}),
+      ...(hoveredChanged ? { hoveredLayerId: nextHoveredLayerId } : {}),
+    });
+  }
+}
+
 export const useDocumentStore = create<DocumentState>((set, get) => ({
   document: createEmptyDocument(),
   undoStack: [],
   redoStack: [],
+  persistenceStatus: 'hydrating',
+  isDirty: false,
+  mutationVersion: 0,
 
   setDocument: (doc: FIGMIIDocument) => {
-    set({ document: doc });
+    commitDocumentState(set, get, doc);
   },
 
   initializeFromPersistence: async (tabId: string) => {
-    // Try loading this tab's persisted document
-    let doc = await loadPersistedDocument(tabId);
+    const startMutationVersion = get().mutationVersion;
+    set({ persistenceStatus: 'hydrating' });
 
-    // Migration: if no tab-scoped save exists, check for legacy v1 data
-    if (!doc && !isLegacyMigrated()) {
-      doc = await loadLegacyDocument();
-      if (doc) {
-        // Adopt legacy document under this tab's scope
-        saveToLocalStorage(doc, tabId);
-        saveToDB(doc, tabId).catch(() => {});
+    try {
+      const activeTabId = await claimTabLock(tabId);
+      // Try loading this tab's persisted document
+      let doc = await loadPersistedDocument(activeTabId);
+
+      // Abort hydration overwrite if user or agent already mutated before async load finished
+      if (get().mutationVersion !== startMutationVersion) {
+        set({ persistenceStatus: 'ready' });
+        return;
       }
-      // Mark migration done regardless (prevents re-checking on future new tabs)
-      cleanupLegacySaves().catch(() => {});
-    }
 
-    if (doc) {
-      set({ document: doc, undoStack: [], redoStack: [] });
+      // Migration: if no tab-scoped save exists, check for legacy v1 data
+      if (!doc && !isLegacyMigrated()) {
+        doc = await loadLegacyDocument();
+        if (get().mutationVersion !== startMutationVersion) {
+          set({ persistenceStatus: 'ready' });
+          return;
+        }
+        if (doc) {
+          // Adopt legacy document under this tab's scope
+          saveToLocalStorage(doc, activeTabId);
+          void saveToDB(doc, activeTabId);
+        }
+        // Mark migration done regardless (prevents re-checking on future new tabs)
+        cleanupLegacySaves().catch(() => {});
+      }
+
+      if (doc) {
+        set({
+          document: doc,
+          undoStack: [],
+          redoStack: [],
+          persistenceStatus: 'ready',
+          isDirty: false,
+        });
+        reconcileUiSelection(doc);
+      } else {
+        set({ persistenceStatus: 'ready' });
+      }
+    } catch {
+      set({ persistenceStatus: 'error' });
+      useUiStore.getState().setPersistenceWarning('Failed to restore saved canvas from browser storage.');
     }
   },
 
@@ -201,25 +276,31 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
   },
 
   undo: () => {
-    const { undoStack, document } = get();
+    const { undoStack, document, mutationVersion } = get();
     if (undoStack.length === 0) return;
     const prev = undoStack[undoStack.length - 1]!;
     set({
       document: prev,
       undoStack: undoStack.slice(0, -1),
       redoStack: [...get().redoStack, document],
+      isDirty: true,
+      mutationVersion: mutationVersion + 1,
     });
+    reconcileUiSelection(prev);
   },
 
   redo: () => {
-    const { redoStack, document } = get();
+    const { redoStack, document, mutationVersion } = get();
     if (redoStack.length === 0) return;
     const next = redoStack[redoStack.length - 1]!;
     set({
       document: next,
       redoStack: redoStack.slice(0, -1),
       undoStack: [...get().undoStack, document],
+      isDirty: true,
+      mutationVersion: mutationVersion + 1,
     });
+    reconcileUiSelection(next);
   },
 
   toggleLayerVisibility: (layerId: string) => {
@@ -230,12 +311,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     if (!layer) { console.warn(`FIGMII store: toggleLayerVisibility skipped \u2014 layer "${layerId}" not found.`); return; }
     get().pushUndo();
     const updatedPage = updateLayer(page, layerId, { visible: !layer.visible });
-    set({
-      document: {
-        ...doc,
-        pages: doc.pages.map(p => p.id === page.id ? updatedPage : p),
-      },
-    });
+    commitPage(set, get, doc, page, updatedPage);
   },
 
   toggleLayerLock: (layerId: string) => {
@@ -246,12 +322,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     if (!layer) { console.warn(`FIGMII store: toggleLayerLock skipped \u2014 layer "${layerId}" not found.`); return; }
     get().pushUndo();
     const updatedPage = updateLayer(page, layerId, { locked: !layer.locked });
-    set({
-      document: {
-        ...doc,
-        pages: doc.pages.map(p => p.id === page.id ? updatedPage : p),
-      },
-    });
+    commitPage(set, get, doc, page, updatedPage);
   },
 
   renameLayer: (layerId: string, name: string) => {
@@ -262,12 +333,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     if (!layer) { console.warn(`FIGMII store: renameLayer skipped \u2014 layer "${layerId}" not found.`); return; }
     get().pushUndo();
     const updatedPage = updateLayer(page, layerId, { name });
-    set({
-      document: {
-        ...doc,
-        pages: doc.pages.map(p => p.id === page.id ? updatedPage : p),
-      },
-    });
+    commitPage(set, get, doc, page, updatedPage);
   },
 
   clearActivePage: () => {
@@ -275,15 +341,23 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     const page = doc.pages.find(p => p.id === doc.activePageId);
     if (!page) return;
     const nonBackgroundIds = page.layerOrder.filter(id => !page.layers[id]?.isBackground);
-    if (nonBackgroundIds.length === 0) return;
+    const hasCellOverrides = Boolean(page.cellColorOverrides && Object.keys(page.cellColorOverrides).length > 0);
+    const hasRegions = Boolean(page.regions && Object.keys(page.regions).length > 0);
+    if (nonBackgroundIds.length === 0 && !hasCellOverrides && !hasRegions) return;
     get().pushUndo();
     let updatedPage = page;
     for (const id of nonBackgroundIds) {
       updatedPage = removeLayer(updatedPage, id);
     }
-    updatedPage = { ...updatedPage, cellColorOverrides: undefined };
-    commitPage(set, doc, page, updatedPage);
+    updatedPage = {
+      ...updatedPage,
+      cellColorOverrides: undefined,
+      regions: {},
+      regionOrder: [],
+    };
+    commitPage(set, get, doc, page, updatedPage);
     useUiStore.getState().setSelectedLayers([]);
+    useUiStore.getState().setSelectedRegion(null);
   },
 
   deleteSelectedLayers: () => {
@@ -297,12 +371,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     for (const id of selectedIds) {
       updatedPage = removeLayer(updatedPage, id);
     }
-    set({
-      document: {
-        ...doc,
-        pages: doc.pages.map(p => p.id === page.id ? updatedPage : p),
-      },
-    });
+    commitPage(set, get, doc, page, updatedPage);
     useUiStore.getState().setSelectedLayers([]);
   },
 
@@ -351,7 +420,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
       pages: doc.pages.map(p => p.id === page.id ? updatedPage : p),
     };
     void layerIdMap;
-    set({ document: updatedDoc });
+    commitDocumentState(set, get, updatedDoc);
     useUiStore.getState().setSelectedLayers(newIds);
   },
 
@@ -362,12 +431,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     if (!page.layers[layerId]) { console.warn(`FIGMII store: updateLayerColors skipped \u2014 layer "${layerId}" not found.`); return; }
     get().pushUndo();
     const updatedPage = updateLayer(page, layerId, { customColors });
-    set({
-      document: {
-        ...doc,
-        pages: doc.pages.map(p => p.id === page.id ? updatedPage : p),
-      },
-    });
+    commitPage(set, get, doc, page, updatedPage);
   },
 
   addRegion: (region: SemanticRegion) => {
@@ -375,7 +439,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     const page = doc.pages.find(p => p.id === doc.activePageId);
     if (!page) { console.warn('FIGMII store: addRegion skipped \u2014 no active page.'); return; }
     get().pushUndo();
-    commitPage(set, doc, page, addRegionOp(page, region));
+    commitPage(set, get, doc, page, addRegionOp(page, region));
   },
 
   updateRegion: (regionId: string, updates: Partial<Omit<SemanticRegion, 'id'>>) => {
@@ -384,7 +448,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     if (!page) { console.warn('FIGMII store: updateRegion skipped \u2014 no active page.'); return; }
     if (!page.regions?.[regionId]) { console.warn(`FIGMII store: updateRegion skipped \u2014 region "${regionId}" not found.`); return; }
     get().pushUndo();
-    commitPage(set, doc, page, updateRegionOp(page, regionId, updates));
+    commitPage(set, get, doc, page, updateRegionOp(page, regionId, updates));
   },
 
   removeRegion: (regionId: string) => {
@@ -393,7 +457,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     if (!page) { console.warn('FIGMII store: removeRegion skipped \u2014 no active page.'); return; }
     if (!page.regions?.[regionId]) { console.warn(`FIGMII store: removeRegion skipped \u2014 region "${regionId}" not found.`); return; }
     get().pushUndo();
-    commitPage(set, doc, page, removeRegionOp(page, regionId));
+    commitPage(set, get, doc, page, removeRegionOp(page, regionId));
   },
 
   updateRegionShape: (regionId: string, shape: RegionShape) => {
@@ -402,7 +466,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     if (!page) { console.warn('FIGMII store: updateRegionShape skipped \u2014 no active page.'); return; }
     if (!page.regions?.[regionId]) { console.warn(`FIGMII store: updateRegionShape skipped \u2014 region "${regionId}" not found.`); return; }
     get().pushUndo();
-    commitPage(set, doc, page, updateRegionShapeOp(page, regionId, shape));
+    commitPage(set, get, doc, page, updateRegionShapeOp(page, regionId, shape));
   },
 
   updateActivePageRuntime: (runtime: Partial<FIGMIIPageRuntime> | undefined) => {
@@ -410,13 +474,13 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     const page = doc.pages.find(p => p.id === doc.activePageId);
     if (!page) { console.warn('FIGMII store: updateActivePageRuntime skipped \u2014 no active page.'); return; }
     get().pushUndo();
-    commitPage(set, doc, page, updatePageRuntimeOp(page, runtime));
+    commitPage(set, get, doc, page, updatePageRuntimeOp(page, runtime));
   },
 
   updateDocumentRuntime: (runtime: Partial<DocumentRuntimeSemantics> | undefined) => {
     const { document: doc } = get();
     get().pushUndo();
-    set({ document: updateDocumentRuntimeOp(doc, runtime) });
+    commitDocumentState(set, get, updateDocumentRuntimeOp(doc, runtime));
   },
 
   setCellColorOverride: (
@@ -446,12 +510,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     }
     const overrides = buildOverrideMap(layer.cellColorOverrides, cells, bgColor);
     const updatedPage = updateLayer(page, layerId, { cellColorOverrides: overrides });
-    set({
-      document: {
-        ...doc,
-        pages: doc.pages.map(p => p.id === page.id ? updatedPage : p),
-      },
-    });
+    commitPage(set, get, doc, page, updatedPage);
   },
 
   addSwatchCollection: (name: string) => {
@@ -462,11 +521,9 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
       name,
       colors: [],
     };
-    set({
-      document: {
-        ...doc,
-        swatchCollections: [...(doc.swatchCollections ?? []), collection],
-      },
+    commitDocumentState(set, get, {
+      ...doc,
+      swatchCollections: [...(doc.swatchCollections ?? []), collection],
     });
   },
 
@@ -474,11 +531,9 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     const { document: doc } = get();
     if (!doc.swatchCollections) return;
     get().pushUndo();
-    set({
-      document: {
-        ...doc,
-        swatchCollections: doc.swatchCollections.filter(c => c.id !== collectionId),
-      },
+    commitDocumentState(set, get, {
+      ...doc,
+      swatchCollections: doc.swatchCollections.filter(c => c.id !== collectionId),
     });
   },
 
@@ -486,13 +541,11 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     const { document: doc } = get();
     if (!doc.swatchCollections) return;
     get().pushUndo();
-    set({
-      document: {
-        ...doc,
-        swatchCollections: doc.swatchCollections.map(c =>
-          c.id === collectionId ? { ...c, name } : c,
-        ),
-      },
+    commitDocumentState(set, get, {
+      ...doc,
+      swatchCollections: doc.swatchCollections.map(c =>
+        c.id === collectionId ? { ...c, name } : c,
+      ),
     });
   },
 
@@ -500,13 +553,11 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     const { document: doc } = get();
     if (!doc.swatchCollections) return;
     get().pushUndo();
-    set({
-      document: {
-        ...doc,
-        swatchCollections: doc.swatchCollections.map(c =>
-          c.id === collectionId ? { ...c, colors: [...c.colors, hex] } : c,
-        ),
-      },
+    commitDocumentState(set, get, {
+      ...doc,
+      swatchCollections: doc.swatchCollections.map(c =>
+        c.id === collectionId ? { ...c, colors: [...c.colors, hex] } : c,
+      ),
     });
   },
 
@@ -514,15 +565,13 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     const { document: doc } = get();
     if (!doc.swatchCollections) return;
     get().pushUndo();
-    set({
-      document: {
-        ...doc,
-        swatchCollections: doc.swatchCollections.map(c =>
-          c.id === collectionId
-            ? { ...c, colors: c.colors.filter((_, i) => i !== colorIndex) }
-            : c,
-        ),
-      },
+    commitDocumentState(set, get, {
+      ...doc,
+      swatchCollections: doc.swatchCollections.map(c =>
+        c.id === collectionId
+          ? { ...c, colors: c.colors.filter((_, i) => i !== colorIndex) }
+          : c,
+      ),
     });
   },
 
@@ -531,7 +580,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     const { document: doc } = get();
     const merged = mergeImportedDocuments(doc, docs);
     get().pushUndo();
-    set({ document: merged });
+    commitDocumentState(set, get, merged);
     useUiStore.getState().setSelectedLayers([]);
   },
 
@@ -557,14 +606,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
       get().pushUndo();
     }
     const overrides = buildOverrideMap(page.cellColorOverrides, cells, bgColor);
-    set({
-      document: {
-        ...doc,
-        pages: doc.pages.map(p =>
-          p.id === page.id ? { ...p, cellColorOverrides: overrides } : p,
-        ),
-      },
-    });
+    commitPage(set, get, doc, page, { ...page, cellColorOverrides: overrides });
   },
 
   // -- Layer hierarchy actions -----------------------------------------------
@@ -576,7 +618,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     if (!page || selected.length < 2) return;
     get().pushUndo();
     const updated = groupLayers(page, selected);
-    commitPage(set, doc, page, updated);
+    commitPage(set, get, doc, page, updated);
     // Select the new group
     const newGroupId = updated.layerOrder.find(id => updated.layers[id]?.kind === 'group' && !updated.layers[id]?.isBackground && !page.layerOrder.includes(id));
     if (newGroupId) useUiStore.getState().setSelectedLayers([newGroupId]);
@@ -597,7 +639,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
         updated = ungroupLayers(updated, id);
       }
     }
-    commitPage(set, doc, page, updated);
+    commitPage(set, get, doc, page, updated);
     useUiStore.getState().setSelectedLayers(freedChildren);
   },
 
@@ -623,7 +665,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     if (!page) return;
     get().pushUndo();
     const updated = moveLayerToGroupOp(page, layerId, targetGroupId, insertIndex);
-    commitPage(set, doc, page, updated);
+    commitPage(set, get, doc, page, updated);
   },
 
   toggleLockOnSelection: () => {
@@ -637,7 +679,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     for (const id of selected) {
       updated = updateLayer(updated, id, { locked: anyUnlocked });
     }
-    commitPage(set, doc, page, updated);
+    commitPage(set, get, doc, page, updated);
   },
 
   toggleVisibilityOnSelection: () => {
@@ -651,20 +693,18 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     for (const id of selected) {
       updated = updateLayer(updated, id, { visible: !anyVisible });
     }
-    commitPage(set, doc, page, updated);
+    commitPage(set, get, doc, page, updated);
   },
 
   setRuntimeManifest: (manifest: Partial<RuntimeManifestMetadata>) => {
     const { document: doc } = get();
     get().pushUndo();
     const runtime = normalizeRuntimeMetadata(doc.runtime);
-    set({
-      document: {
-        ...doc,
-        runtime: {
-          ...runtime,
-          manifest: { ...runtime.manifest, ...manifest },
-        },
+    commitDocumentState(set, get, {
+      ...doc,
+      runtime: {
+        ...runtime,
+        manifest: { ...runtime.manifest, ...manifest },
       },
     });
   },
@@ -674,16 +714,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     const page = doc.pages.find(p => p.id === pageId);
     if (!page) return;
     get().pushUndo();
-    set({
-      document: {
-        ...doc,
-        pages: doc.pages.map(p =>
-          p.id === pageId
-            ? { ...p, runtime: { ...p.runtime, ...runtimePatch } }
-            : p,
-        ),
-      },
-    });
+    commitPage(set, get, doc, page, { ...page, runtime: { ...page.runtime, ...runtimePatch } });
   },
 
   setRuntimeToken: (id: string, token: DesignStyleDef) => {
@@ -691,13 +722,11 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     if (!id.trim()) return;
     get().pushUndo();
     const runtime = normalizeRuntimeMetadata(doc.runtime);
-    set({
-      document: {
-        ...doc,
-        runtime: {
-          ...runtime,
-          tokens: { ...runtime.tokens, [id]: token },
-        },
+    commitDocumentState(set, get, {
+      ...doc,
+      runtime: {
+        ...runtime,
+        tokens: { ...runtime.tokens, [id]: token },
       },
     });
   },
@@ -731,12 +760,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     const updatedPage = addRegionOp(page, region);
 
     get().pushUndo();
-    set({
-      document: {
-        ...doc,
-        pages: doc.pages.map(p => p.id === page.id ? updatedPage : p),
-      },
-    });
+    commitPage(set, get, doc, page, updatedPage);
     return region.id;
   },
 
@@ -748,12 +772,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     const regionUpdates = runtimeAnnotationUpdatesToRegionUpdates(updates, doc.runtime, existing);
     const updatedPage = updateRegionOp(page, annotationId, regionUpdates);
     get().pushUndo();
-    set({
-      document: {
-        ...doc,
-        pages: doc.pages.map(p => p.id === page.id ? updatedPage : p),
-      },
-    });
+    commitPage(set, get, doc, page, updatedPage);
   },
 
   removeRuntimeAnnotation: (annotationId: string) => {
@@ -762,19 +781,14 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     if (!page) return;
     const updatedPage = removeRegionOp(page, annotationId);
     get().pushUndo();
-    set({
-      document: {
-        ...doc,
-        pages: doc.pages.map(p => p.id === page.id ? updatedPage : p),
-      },
-    });
+    commitPage(set, get, doc, page, updatedPage);
   },
 
   inferRuntimeSemantics: (options?: RuntimeInferenceOptions) => {
     const { document: doc } = get();
     get().pushUndo();
     const result = inferRuntimeSemanticsOp(doc, options);
-    set({ document: result.document });
+    commitDocumentState(set, get, result.document);
     return result.diagnostics;
   },
 }));
@@ -784,12 +798,19 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
 type StoreGet = () => DocumentState;
 type StoreSet = (partial: Partial<DocumentState>) => void;
 
-function commitPage(set: StoreSet, doc: FIGMIIDocument, oldPage: FIGMIIPage, newPage: FIGMIIPage) {
+function commitDocumentState(set: StoreSet, get: StoreGet, nextDoc: FIGMIIDocument): void {
   set({
-    document: {
-      ...doc,
-      pages: doc.pages.map(p => p.id === oldPage.id ? newPage : p),
-    },
+    document: nextDoc,
+    isDirty: true,
+    mutationVersion: get().mutationVersion + 1,
+  });
+  reconcileUiSelection(nextDoc);
+}
+
+function commitPage(set: StoreSet, get: StoreGet, doc: FIGMIIDocument, oldPage: FIGMIIPage, newPage: FIGMIIPage) {
+  commitDocumentState(set, get, {
+    ...doc,
+    pages: doc.pages.map(p => p.id === oldPage.id ? newPage : p),
   });
 }
 
@@ -803,5 +824,5 @@ function applyZOrder(getState: StoreGet, set: StoreSet, op: (page: FIGMIIPage, l
   for (const id of selected) {
     updated = op(updated, id);
   }
-  commitPage(set, doc, page, updated);
+  commitPage(set, getState, doc, page, updated);
 }

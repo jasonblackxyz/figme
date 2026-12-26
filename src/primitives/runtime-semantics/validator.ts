@@ -14,7 +14,7 @@ export function validateRuntimeSemantics(
   const result = buildDesignPackageExport(doc, {
     includeRenderOracle: options.requireRenderOracle,
   });
-  const diagnostics = result.diagnostics as RuntimeDiagnostic[];
+  const diagnostics: RuntimeDiagnostic[] = [...result.diagnostics];
 
   if (options.requireRenderOracle && !result.package.renderOracle) {
     diagnostics.push({
@@ -36,5 +36,5 @@ export function exportRuntimeDiagnosticsAsJson(
 }
 
 export function validateDesignPackage(pkg: DesignPackage): RuntimeDiagnostic[] {
-  return validateRegionDesignPackage(pkg).diagnostics as RuntimeDiagnostic[];
+  return validateRegionDesignPackage(pkg).diagnostics;
 }

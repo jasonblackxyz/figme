@@ -155,12 +155,32 @@ export function LayerRow({ layer, isSelected, onSelect, depth, isGroup, isCollap
     : dropZone === 'inside' ? styles.dropInside
     : '';
 
+  const handleRowKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onSelect(e.shiftKey);
+    } else if (e.key === 'F2') {
+      e.preventDefault();
+      setIsRenaming(true);
+      setEditName(layer.name);
+    } else if (isGroup && e.key === 'ArrowRight' && isCollapsed) {
+      e.preventDefault();
+      onToggleCollapse();
+    } else if (isGroup && e.key === 'ArrowLeft' && !isCollapsed) {
+      e.preventDefault();
+      onToggleCollapse();
+    }
+  };
+
   return (
     <div
       ref={rowRef}
+      tabIndex={0}
       className={`${styles.layerRow} ${isSelected ? styles.selected : ''} ${!layer.visible ? styles.hidden : ''} ${layer.isBackground ? styles.backgroundRow : ''} ${dropClass}`}
       style={{ paddingLeft: 8 + depth * 16 }}
       onClick={(e) => onSelect(e.shiftKey)}
+      onKeyDown={handleRowKeyDown}
       onDoubleClick={() => {
         setIsRenaming(true);
         setEditName(layer.name);
@@ -173,9 +193,11 @@ export function LayerRow({ layer, isSelected, onSelect, depth, isGroup, isCollap
     >
       {isGroup ? (
         <button
+          type="button"
           className={styles.disclosureTriangle}
           onClick={(e) => { e.stopPropagation(); onToggleCollapse(); }}
           aria-label={isCollapsed ? 'Expand group' : 'Collapse group'}
+          aria-expanded={!isCollapsed}
         >
           <span style={{ transform: isCollapsed ? 'rotate(-90deg)' : 'rotate(0deg)', display: 'inline-block', transition: 'transform 0.15s' }}>
             {'\u25BE'}
@@ -185,17 +207,21 @@ export function LayerRow({ layer, isSelected, onSelect, depth, isGroup, isCollap
         <span className={styles.disclosureSpacer} />
       )}
       <button
+        type="button"
         className={styles.visibilityToggle}
         onClick={toggleVisibility}
         aria-label={layer.visible ? 'Hide layer' : 'Show layer'}
+        aria-pressed={layer.visible}
         data-action="toggle-visibility"
       >
         {layer.visible ? '\u{1F441}' : '\u2014'}
       </button>
       <button
+        type="button"
         className={styles.lockToggle}
         onClick={toggleLock}
         aria-label={layer.locked ? 'Unlock layer' : 'Lock layer'}
+        aria-pressed={layer.locked}
         data-action="toggle-lock"
       >
         {layer.locked ? '\u{1F512}' : ' '}
@@ -205,9 +231,12 @@ export function LayerRow({ layer, isSelected, onSelect, depth, isGroup, isCollap
           ref={inputRef}
           className={styles.nameInput}
           value={editName}
+          aria-label="Rename layer"
+          onClick={(e) => e.stopPropagation()}
           onChange={(e) => setEditName(e.target.value)}
           onBlur={commitRename}
           onKeyDown={(e) => {
+            e.stopPropagation();
             if (e.key === 'Enter') commitRename();
             if (e.key === 'Escape') { setIsRenaming(false); setEditName(layer.name); }
           }}

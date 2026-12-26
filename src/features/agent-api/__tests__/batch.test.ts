@@ -108,6 +108,34 @@ describe('batch()', () => {
     expect(listener).toHaveBeenCalledTimes(0);
   });
 
+  it('does not corrupt undo/redo stacks when batch callback throws or makes no mutations', () => {
+    // Establish a redo stack entry first
+    api.addLayer('border-box', 'L1', { col: 0, row: 0, width: 10, height: 5 }, 'border');
+    api.addLayer('border-box', 'L2', { col: 12, row: 0, width: 10, height: 5 }, 'border');
+    useDocumentStore.getState().undo();
+    const undoBefore = useDocumentStore.getState().undoStack.length;
+    const redoBefore = useDocumentStore.getState().redoStack.length;
+    expect(redoBefore).toBe(1);
+
+    // Throwing batch must NOT push undo or wipe redo
+    expect(() => {
+      api.batch(() => {
+        api.addLayer('border-box', 'WillRollback', { col: 0, row: 6, width: 10, height: 5 }, 'border');
+        throw new Error('boom');
+      });
+    }).toThrow('boom');
+
+    expect(useDocumentStore.getState().undoStack).toHaveLength(undoBefore);
+    expect(useDocumentStore.getState().redoStack).toHaveLength(redoBefore);
+
+    // No-op batch must NOT push undo or wipe redo
+    api.batch(() => {
+      void api.getLayers();
+    });
+    expect(useDocumentStore.getState().undoStack).toHaveLength(undoBefore);
+    expect(useDocumentStore.getState().redoStack).toHaveLength(redoBefore);
+  });
+
   it('fires document-change notification immediately for addLayer outside batch', () => {
     const listener = vi.fn();
     const unsub = subscribeToDocumentChanges(listener);

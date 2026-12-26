@@ -11,7 +11,7 @@ import type { FigletFont } from './types.ts';
  * - Replace hardblank with space in output
  */
 export function parseFLF(flfContent: string): FigletFont {
-  const lines = flfContent.split('\n');
+  const lines = flfContent.replace(/\r\n?/g, '\n').split('\n');
 
   if (lines.length === 0) {
     return emptyFont();

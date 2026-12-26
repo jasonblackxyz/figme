@@ -1,10 +1,21 @@
-import { useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { FIGMIIDocument } from '@primitives/document-model/types.ts';
 import { getPageCanvasSizeInfo } from '@primitives/document-model/canvasSize.ts';
+import { useDocumentStore } from '@stores/documentStore.ts';
 import { useUiStore } from '@stores/uiStore.ts';
 
 interface AgentBriefingProps {
-  document: FIGMIIDocument;
+  document?: FIGMIIDocument;
+  /** Optional serialization debounce in ms (defaults to 0 in test mode, 150ms in browser). */
+  debounceMs?: number;
+}
+
+function escapeJsonScript(str: string): string {
+  return str
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 }
 
 // ---------------------------------------------------------------------------
@@ -538,18 +549,32 @@ function buildRawBriefing(document: FIGMIIDocument) {
  *
  * Both are referenced via aria-describedby on #app-root so the accessibility tree points to them.
  */
-export function AgentBriefing({ document }: AgentBriefingProps): ReactNode {
+export function AgentBriefing({ document: documentProp, debounceMs }: AgentBriefingProps = {}): ReactNode {
+  const storeDocument = useDocumentStore((s) => (documentProp ? null : s.document));
+  const liveDocument = documentProp ?? storeDocument!;
+  const effectiveDebounceMs = debounceMs ?? (import.meta.env.MODE === 'test' ? 0 : 150);
+  const [debouncedDocument, setDebouncedDocument] = useState<FIGMIIDocument>(() => liveDocument);
   const interfaceMode = useUiStore((s) => s.interfaceMode);
   const isFirstRender = useRef(true);
   const mode = interfaceMode === 'ai' ? 'raw' : 'full';
 
+  useEffect(() => {
+    if (effectiveDebounceMs <= 0) return undefined;
+    const timer = setTimeout(() => {
+      setDebouncedDocument(liveDocument);
+    }, effectiveDebounceMs);
+    return () => clearTimeout(timer);
+  }, [liveDocument, effectiveDebounceMs]);
+
+  const activeDocument = effectiveDebounceMs <= 0 ? liveDocument : debouncedDocument;
+
   const briefing = useMemo(
-    () => mode === 'raw' ? buildRawBriefing(document) : buildFullBriefing(document),
-    [mode, document],
+    () => mode === 'raw' ? buildRawBriefing(activeDocument) : buildFullBriefing(activeDocument),
+    [mode, activeDocument],
   );
 
-  const briefingJson = useMemo(() => JSON.stringify(briefing), [briefing]);
-  const documentJson = useMemo(() => JSON.stringify(document), [document]);
+  const briefingJson = useMemo(() => escapeJsonScript(JSON.stringify(briefing)), [briefing]);
+  const documentJson = useMemo(() => escapeJsonScript(JSON.stringify(activeDocument)), [activeDocument]);
 
   // Log mode changes to console (skip initial render)
   useEffect(() => {
@@ -567,17 +592,13 @@ export function AgentBriefing({ document }: AgentBriefingProps): ReactNode {
 
   return (
     <>
-      <script
-        type="application/json"
-        id="figmii-agent-briefing"
-        dangerouslySetInnerHTML={{ __html: briefingJson }}
-      />
-      {/* Live document snapshot — always present, updates on every document change */}
-      <script
-        type="application/json"
-        data-spec="full-document"
-        dangerouslySetInnerHTML={{ __html: documentJson }}
-      />
+      <script type="application/json" id="figmii-agent-briefing">
+        {briefingJson}
+      </script>
+      {/* Live document snapshot — always present, updates on document changes */}
+      <script type="application/json" data-spec="full-document">
+        {documentJson}
+      </script>
     </>
   );
 }

@@ -155,4 +155,27 @@ describe('computeColorOverrides', () => {
     const result = computeColorOverrides(page);
     expect(result['0,0']!.bg).toBe('#layer_bg');
   });
+
+  it('clips overrides to canvas bounds and blocks __proto__ keys', () => {
+    const page = createEmptyPage();
+    page.canvasColsOverride = 5;
+    page.canvasRowsOverride = 5;
+    page.cellColorOverrides = JSON.parse('{"__proto__":"#bad","1,1":"#00ff00","-1,0":"#ff0000","9,9":"#0000ff"}') as Record<string, string>;
+
+    const hugeLayer = makeLayer({
+      id: 'huge',
+      rect: { col: -2, row: -2, width: 10000, height: 10000 },
+      customColors: { bg: '#123456' },
+    });
+    page.layers[hugeLayer.id] = hugeLayer;
+    page.layerOrder.push(hugeLayer.id);
+
+    const result = computeColorOverrides(page);
+    expect(Object.keys(result)).toHaveLength(25);
+    expect(result['0,0']).toEqual({ bg: '#123456' });
+    expect(result['4,4']).toEqual({ bg: '#123456' });
+    expect(result['5,5']).toBeUndefined();
+    expect(result['-1,0']).toBeUndefined();
+    expect(Object.prototype.hasOwnProperty.call(result, '__proto__')).toBe(false);
+  });
 });

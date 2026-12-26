@@ -17,61 +17,67 @@ export function renderFiglet(
     return { lines: [], width: 0, height: 0 };
   }
 
-  const height = font.height;
+  const fontHeight = Math.max(1, font.height);
+  const inputLines = text.replace(/\r\n?/g, '\n').split('\n');
+  const allOutputLines: string[] = [];
+  let maxWidth = 0;
 
-  // Initialize output lines
-  const outputLines: string[] = [];
-  for (let h = 0; h < height; h++) {
-    outputLines.push('');
-  }
+  for (const inputLine of inputLines) {
+    // Initialize output lines for this input line
+    const outputLines: string[] = [];
+    for (let h = 0; h < fontHeight; h++) {
+      outputLines.push('');
+    }
 
-  // For each input character, look up its FIGlet representation and append.
-  // Each character's lines are padded to consistent width so subsequent
-  // characters align vertically.
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
-    const charCode = ch.charCodeAt(0);
-    const charDef = font.characters[charCode];
+    // For each input character (codepoint-safe), look up its FIGlet representation and append.
+    const chars = Array.from(inputLine);
+    for (const ch of chars) {
+      const charCode = ch.codePointAt(0);
+      const charDef = charCode !== undefined && Object.hasOwn(font.characters, charCode)
+        ? font.characters[charCode]
+        : undefined;
 
-    if (charDef && charDef[0]) {
-      const charLines = charDef[0];
-      // Find the max width across all lines of this character
-      let charWidth = 0;
-      for (let h = 0; h < height; h++) {
-        const len = (charLines[h] ?? '').length;
-        if (len > charWidth) charWidth = len;
-      }
-      // Append each line, padded to charWidth
-      for (let h = 0; h < height; h++) {
-        const line = charLines[h] ?? '';
-        outputLines[h] += line.padEnd(charWidth);
-      }
-    } else {
-      // Fallback: render the literal character for missing definitions
-      for (let h = 0; h < height; h++) {
-        if (h === 0) {
-          outputLines[h] += ch;
-        } else {
-          outputLines[h] += ' ';
+      if (charDef && charDef[0]) {
+        const charLines = charDef[0];
+        // Find the max width across all lines of this character
+        let charWidth = 0;
+        for (let h = 0; h < fontHeight; h++) {
+          const len = Array.from(charLines[h] ?? '').length;
+          if (len > charWidth) charWidth = len;
+        }
+        // Append each line, padded to charWidth
+        for (let h = 0; h < fontHeight; h++) {
+          const line = charLines[h] ?? '';
+          const padNeeded = Math.max(0, charWidth - Array.from(line).length);
+          outputLines[h] += line + ' '.repeat(padNeeded);
+        }
+      } else {
+        // Fallback: render the literal character for missing definitions
+        for (let h = 0; h < fontHeight; h++) {
+          if (h === 0) {
+            outputLines[h] += ch;
+          } else {
+            outputLines[h] += ' ';
+          }
         }
       }
     }
-  }
 
-  // Strip trailing spaces from each line and compute max width
-  let maxWidth = 0;
-  for (let h = 0; h < height; h++) {
-    const stripped = trimRight(outputLines[h] ?? '');
-    outputLines[h] = stripped;
-    if (stripped.length > maxWidth) {
-      maxWidth = stripped.length;
+    // Strip trailing spaces from each line and compute max width
+    for (let h = 0; h < fontHeight; h++) {
+      const stripped = trimRight(outputLines[h] ?? '');
+      allOutputLines.push(stripped);
+      const width = Array.from(stripped).length;
+      if (width > maxWidth) {
+        maxWidth = width;
+      }
     }
   }
 
   return {
-    lines: outputLines,
+    lines: allOutputLines,
     width: maxWidth,
-    height,
+    height: allOutputLines.length,
   };
 }
 

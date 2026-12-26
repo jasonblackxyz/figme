@@ -25,12 +25,14 @@ export function LayersPanel() {
     }
   }
 
-  function renderTree(ids: string[], page: FIGMIIPage, depth: number) {
+  function renderTree(ids: string[], page: FIGMIIPage, depth: number, visited: Set<string>) {
     // Reverse so top = front (highest z-order first in the UI)
     const reversed = [...ids].reverse();
     return reversed.map(id => {
+      if (visited.has(id)) return null;
       const layer = page.layers[id];
       if (!layer) return null;
+      visited.add(id);
       const isGroup = layer.kind === 'group' && !layer.isBackground;
       const isCollapsed = collapsedGroupIds.includes(id);
       return (
@@ -54,7 +56,7 @@ export function LayersPanel() {
           />
           {isGroup && !isCollapsed && layer.children?.length ? (
             <ul role="group" className={styles.layerList}>
-              {renderTree(layer.children, page, depth + 1)}
+              {renderTree(layer.children, page, depth + 1, visited)}
             </ul>
           ) : null}
         </li>
@@ -67,6 +69,7 @@ export function LayersPanel() {
       <div className={styles.header}>
         <h2 className={styles.title}>Layers</h2>
         <button
+          type="button"
           className={styles.collapseButton}
           onClick={useUiStore.getState().toggleLayersPanel}
           aria-label="Collapse layers panel"
@@ -77,7 +80,7 @@ export function LayersPanel() {
         </button>
       </div>
       <ul role="tree" className={styles.layerList} aria-label="Layers">
-        {renderTree(activePage.layerOrder, activePage, 0)}
+        {renderTree(activePage.layerOrder, activePage, 0, new Set<string>())}
       </ul>
     </div>
   );

@@ -4,8 +4,17 @@ import { useToolStore, isToolAllowedInInterfaceMode, type ToolType } from '@stor
 import { useViewportStore } from '@stores/viewportStore.ts';
 import { useUiStore } from '@stores/uiStore.ts';
 import { removeLayer } from '@primitives/document-model/operations.ts';
+import { isEffectivelyLocked } from '@primitives/document-model/hierarchy.ts';
 import { saveDocument } from '@features/file-io/fileSaveLoad.ts';
 import { getToolHandler } from '@features/tools/toolRegistry.ts';
+
+function isEditableElement(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  const tag = el.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (el.isContentEditable) return true;
+  return false;
+}
 
 /**
  * Hook that registers global keyboard shortcuts for the design tool.
@@ -13,11 +22,14 @@ import { getToolHandler } from '@features/tools/toolRegistry.ts';
 export function useKeyboardShortcuts(): void {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+
       const ctrl = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
       const uiState = useUiStore.getState();
 
       if (uiState.importDialogOpen) {
-        if (e.key === 'Escape' || (ctrl && !e.shiftKey && (e.key === 'O' || e.key === 'o'))) {
+        if (e.key === 'Escape' || (ctrl && !e.shiftKey && key === 'o')) {
           e.preventDefault();
           uiState.setImportDialogOpen(false);
         }
@@ -25,9 +37,25 @@ export function useKeyboardShortcuts(): void {
       }
 
       if (uiState.exportDialogOpen) {
-        if (e.key === 'Escape' || (ctrl && e.shiftKey && (e.key === 'E' || e.key === 'e'))) {
+        if (e.key === 'Escape' || (ctrl && e.shiftKey && key === 'e')) {
           e.preventDefault();
           uiState.setExportDialogOpen(false);
+        }
+        return;
+      }
+
+      if (uiState.clearCanvasDialogOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          uiState.toggleClearCanvasDialog();
+        }
+        return;
+      }
+
+      if (uiState.specViewOpen) {
+        if (e.key === 'Escape' || (ctrl && e.shiftKey && key === 's')) {
+          e.preventDefault();
+          uiState.toggleSpecView();
         }
         return;
       }
@@ -41,59 +69,58 @@ export function useKeyboardShortcuts(): void {
         return;
       }
 
-      // Don't fire when typing in inputs/textareas/selects
-      const tag = (document.activeElement as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      // Don't fire when typing in inputs/textareas/selects/contentEditable
+      if (isEditableElement(document.activeElement) || isEditableElement(e.target)) return;
 
       // Don't fire shortcuts while a text layer is being edited (closes the
       // timing gap between setEditingLayerId being called and the textarea
       // actually receiving focus via useEffect)
       if (uiState.editingLayerId !== null) return;
 
-      // Ctrl+Z: undo
-      if (ctrl && !e.shiftKey && e.key === 'z') {
+      // Ctrl/Cmd+Z: undo
+      if (ctrl && !e.shiftKey && key === 'z') {
         e.preventDefault();
         useDocumentStore.getState().undo();
         return;
       }
 
-      // Ctrl+Shift+Z or Ctrl+Y: redo
-      if ((ctrl && e.shiftKey && e.key === 'z') || (ctrl && e.key === 'y')) {
+      // Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y: redo
+      if ((ctrl && e.shiftKey && key === 'z') || (ctrl && !e.shiftKey && key === 'y')) {
         e.preventDefault();
         useDocumentStore.getState().redo();
         return;
       }
 
       // Ctrl+Shift+E: toggle export dialog
-      if (ctrl && e.shiftKey && (e.key === 'E' || e.key === 'e')) {
+      if (ctrl && e.shiftKey && key === 'e') {
         e.preventDefault();
         useUiStore.getState().setExportDialogOpen(true);
         return;
       }
 
       // Ctrl+Shift+S: toggle spec view
-      if (ctrl && e.shiftKey && (e.key === 'S' || e.key === 's')) {
+      if (ctrl && e.shiftKey && key === 's') {
         e.preventDefault();
         useUiStore.getState().toggleSpecView();
         return;
       }
 
       // Ctrl+Shift+M: toggle interface mode (AI/Human)
-      if (ctrl && e.shiftKey && (e.key === 'M' || e.key === 'm')) {
+      if (ctrl && e.shiftKey && key === 'm') {
         e.preventDefault();
         useUiStore.getState().toggleInterfaceMode();
         return;
       }
 
       // Ctrl+O: import file
-      if (ctrl && !e.shiftKey && e.key === 'o') {
+      if (ctrl && !e.shiftKey && key === 'o') {
         e.preventDefault();
         useUiStore.getState().setImportDialogOpen(true);
         return;
       }
 
       // Ctrl+S: save document (must be after Ctrl+Shift+S check)
-      if (ctrl && !e.shiftKey && e.key === 's') {
+      if (ctrl && !e.shiftKey && key === 's') {
         e.preventDefault();
         void saveDocument(useDocumentStore.getState().document);
         return;
@@ -136,17 +163,19 @@ export function useKeyboardShortcuts(): void {
         return;
       }
 
-      // -- Layer z-order shortcuts (Figma-style) --
+      // -- Layer z-order shortcuts (Figma-style; use e.code for macOS Alt-bracket) --
+      const isBracketRight = e.code === 'BracketRight' || e.key === ']';
+      const isBracketLeft = e.code === 'BracketLeft' || e.key === '[';
 
       // Cmd+Alt+] / Cmd+Alt+[: bring to front / send to back
-      if (ctrl && e.altKey && e.key === ']') {
+      if (ctrl && e.altKey && isBracketRight) {
         e.preventDefault();
         if (useUiStore.getState().selectedLayerIds.length > 0) {
           useDocumentStore.getState().bringToFront();
         }
         return;
       }
-      if (ctrl && e.altKey && e.key === '[') {
+      if (ctrl && e.altKey && isBracketLeft) {
         e.preventDefault();
         if (useUiStore.getState().selectedLayerIds.length > 0) {
           useDocumentStore.getState().sendToBack();
@@ -155,14 +184,14 @@ export function useKeyboardShortcuts(): void {
       }
 
       // Cmd+] / Cmd+[: bring forward / send backward (one step)
-      if (ctrl && !e.altKey && e.key === ']') {
+      if (ctrl && !e.altKey && isBracketRight) {
         e.preventDefault();
         if (useUiStore.getState().selectedLayerIds.length > 0) {
           useDocumentStore.getState().bringForward();
         }
         return;
       }
-      if (ctrl && !e.altKey && e.key === '[') {
+      if (ctrl && !e.altKey && isBracketLeft) {
         e.preventDefault();
         if (useUiStore.getState().selectedLayerIds.length > 0) {
           useDocumentStore.getState().sendBackward();
@@ -171,7 +200,7 @@ export function useKeyboardShortcuts(): void {
       }
 
       // Cmd+Shift+G: ungroup (must be before Cmd+G)
-      if (ctrl && e.shiftKey && (e.key === 'G' || e.key === 'g')) {
+      if (ctrl && e.shiftKey && key === 'g') {
         e.preventDefault();
         if (useUiStore.getState().selectedLayerIds.length > 0) {
           useDocumentStore.getState().ungroupSelectedLayers();
@@ -180,7 +209,7 @@ export function useKeyboardShortcuts(): void {
       }
 
       // Cmd+G: group
-      if (ctrl && !e.shiftKey && (e.key === 'G' || e.key === 'g')) {
+      if (ctrl && !e.shiftKey && key === 'g') {
         e.preventDefault();
         if (useUiStore.getState().selectedLayerIds.length > 1) {
           useDocumentStore.getState().groupSelectedLayers();
@@ -189,7 +218,7 @@ export function useKeyboardShortcuts(): void {
       }
 
       // Cmd+Shift+L: toggle lock on selection
-      if (ctrl && e.shiftKey && (e.key === 'L' || e.key === 'l')) {
+      if (ctrl && e.shiftKey && key === 'l') {
         e.preventDefault();
         if (useUiStore.getState().selectedLayerIds.length > 0) {
           useDocumentStore.getState().toggleLockOnSelection();
@@ -198,7 +227,7 @@ export function useKeyboardShortcuts(): void {
       }
 
       // Cmd+Shift+H: toggle visibility on selection
-      if (ctrl && e.shiftKey && (e.key === 'H' || e.key === 'h')) {
+      if (ctrl && e.shiftKey && key === 'h') {
         e.preventDefault();
         if (useUiStore.getState().selectedLayerIds.length > 0) {
           useDocumentStore.getState().toggleVisibilityOnSelection();
@@ -212,58 +241,68 @@ export function useKeyboardShortcuts(): void {
       // Route Enter/Escape to the active tool first (e.g., region-paint commits/cancels).
       if (e.key === 'Enter' || e.key === 'Escape') {
         const tool = useToolStore.getState().activeTool;
-        const handler = getToolHandler(tool);
-        if (handler.onKeyDown) {
+        const toolHandler = getToolHandler(tool);
+        if (toolHandler.onKeyDown) {
           const before = e.defaultPrevented;
-          handler.onKeyDown(e);
+          toolHandler.onKeyDown(e);
           if (e.defaultPrevented && !before) return;
         }
       }
 
-      // Tool shortcuts
-      const toolShortcuts: Partial<Record<string, ToolType>> = {
-        v: 'select',
-        b: 'border-box',
-        d: 'divider',
-        h: 'hand',
-        t: 'text-block',
-        f: 'figlet-text',
-        p: 'draw',
-        r: 'region-paint',
-      };
-      const shortcutTool = toolShortcuts[e.key.toLowerCase()];
-      if (shortcutTool) {
-        const mode = useUiStore.getState().interfaceMode;
-        e.preventDefault();
-        useToolStore.getState().setActiveTool(
-          isToolAllowedInInterfaceMode(shortcutTool, mode) ? shortcutTool : 'select',
-        );
-        return;
+      // Single-key tool shortcuts (ignore when Alt or Shift is held)
+      if (!e.altKey && !e.shiftKey) {
+        const toolShortcuts: Partial<Record<string, ToolType>> = {
+          v: 'select',
+          b: 'border-box',
+          d: 'divider',
+          h: 'hand',
+          t: 'text-block',
+          f: 'figlet-text',
+          p: 'draw',
+          r: 'region-paint',
+        };
+        const shortcutTool = toolShortcuts[key];
+        if (shortcutTool) {
+          const mode = useUiStore.getState().interfaceMode;
+          e.preventDefault();
+          useToolStore.getState().setActiveTool(
+            isToolAllowedInInterfaceMode(shortcutTool, mode) ? shortcutTool : 'select',
+          );
+          return;
+        }
       }
 
-      // Delete/Backspace: delete selected region (region mode) or selected layers.
+      // Delete/Backspace: delete selected region (region mode) or unlocked selected layers.
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
-        const uiState = useUiStore.getState();
+        const currentUiState = useUiStore.getState();
 
-        if (uiState.selectedRegionId) {
-          useDocumentStore.getState().removeRegion(uiState.selectedRegionId);
-          uiState.setSelectedRegion(null);
+        if (currentUiState.selectedRegionId) {
+          useDocumentStore.getState().removeRegion(currentUiState.selectedRegionId);
+          currentUiState.setSelectedRegion(null);
           return;
         }
 
-        const selected = uiState.selectedLayerIds;
+        const selected = currentUiState.selectedLayerIds;
         if (selected.length === 0) return;
 
         const docStore = useDocumentStore.getState();
-        docStore.pushUndo();
-
         const doc = docStore.document;
         const pageIndex = doc.pages.findIndex((p) => p.id === doc.activePageId);
         if (pageIndex === -1) return;
 
-        let page = doc.pages[pageIndex]!;
-        for (const layerId of selected) {
+        const activePage = doc.pages[pageIndex]!;
+        const deletableIds = selected.filter((layerId) => {
+          const layer = activePage.layers[layerId];
+          if (!layer || layer.isBackground) return false;
+          return !isEffectivelyLocked(activePage, layerId);
+        });
+        if (deletableIds.length === 0) return;
+
+        docStore.pushUndo();
+
+        let page = activePage;
+        for (const layerId of deletableIds) {
           page = removeLayer(page, layerId);
         }
 
@@ -273,7 +312,8 @@ export function useKeyboardShortcuts(): void {
         };
 
         docStore.setDocument(updatedDoc);
-        uiState.setSelectedLayers([]);
+        const remainingSelection = selected.filter((id) => !deletableIds.includes(id));
+        currentUiState.setSelectedLayers(remainingSelection);
         return;
       }
     };

@@ -5,11 +5,14 @@ import {
   stampSectionFrame,
   stampDivider,
   stampHorizontalDivider,
+  stampVerticalDivider,
   stampFill,
   stampCustomBorder,
   BORDER_CHARS,
 } from '../stamps.ts'
-import { createBuffer, mergeBuffers } from '../buffer.ts'
+import { createBuffer, mergeBuffers, blitBufferInPlace, MAX_BUFFER_WIDTH, MAX_BUFFER_HEIGHT } from '../buffer.ts'
+import { composePageBuffer } from '../composeBuffer.ts'
+import { addLayer, createEmptyDocument } from '@primitives/document-model/operations.ts'
 
 describe('stampNodeBox', () => {
   it('creates a rounded border box', () => {
@@ -174,5 +177,87 @@ describe('BORDER_CHARS', () => {
     expect(BORDER_CHARS.rounded.tl).toBe('╭')
     expect(BORDER_CHARS.double.tl).toBe('╔')
     expect(BORDER_CHARS.section.tl).toBe('┌')
+  })
+})
+
+describe('buffer bounds, in-place blit, vertical dividers & composePageBuffer', () => {
+  it('clamps and floors createBuffer dimensions safely', () => {
+    const huge = createBuffer(5000, 3000)
+    expect(huge.width).toBe(MAX_BUFFER_WIDTH)
+    expect(huge.height).toBe(MAX_BUFFER_HEIGHT)
+
+    const fractional = createBuffer(3.9, 2.7)
+    expect(fractional.width).toBe(3)
+    expect(fractional.height).toBe(2)
+
+    const neg = createBuffer(-5, Number.NaN)
+    expect(neg.width).toBe(0)
+    expect(neg.height).toBe(0)
+  })
+
+  it('blits overlay onto target in-place while skipping bg cells', () => {
+    const target = createBuffer(6, 4)
+    const overlay = createBuffer(2, 2)
+    overlay.chars[0]![0] = 'A'
+    overlay.styles[0]![0] = 'text'
+    blitBufferInPlace(target, overlay, 2, 1)
+    expect(target.chars[1]![2]).toBe('A')
+    expect(target.styles[1]![2]).toBe('text')
+    expect(target.styles[1]![3]).toBe('bg')
+  })
+
+  it('stamps vertical dividers when height > width in composePageBuffer', () => {
+    const doc = createEmptyDocument()
+    let page = doc.pages[0]!
+    page = addLayer(page, 'divider', 'VDiv', { col: 3, row: 1, width: 1, height: 4 }, 'border', {})
+    const buf = composePageBuffer(page, doc.gridConfig)
+    for (let r = 1; r <= 4; r++) {
+      expect(buf.chars[r]![3]).toBe('│')
+      expect(buf.styles[r]![3]).toBe('border')
+    }
+    const standalone = stampVerticalDivider(3, 'accentBorder')
+    expect(standalone.width).toBe(1)
+    expect(standalone.height).toBe(3)
+    expect(standalone.chars[2]![0]).toBe('│')
+  })
+
+  it('renders custom borders, pattern fills, and text-block layer.styleKey in composePageBuffer', () => {
+    const doc = createEmptyDocument()
+    let page = doc.pages[0]!
+    page = addLayer(page, 'border-box', 'CustomBox', { col: 0, row: 0, width: 5, height: 4 }, 'accentBorder', {
+      borderStyle: 'custom',
+      borderChars: { tl: '+', t: '-', tr: '+', l: '|', r: '|', bl: '+', b: '-', br: '+' },
+      fillPattern: 'light-shade',
+    })
+    page = addLayer(page, 'text-block', 'StyledText', { col: 6, row: 0, width: 10, height: 2 }, 'accentText', {
+      content: 'Hi🚀',
+      fontFamily: doc.gridConfig.fontFamily,
+      kerning: 0,
+      lineSpacing: 0,
+      alignment: 'left',
+      styleKey: 'text',
+    })
+
+    const buf = composePageBuffer(page, doc.gridConfig)
+    expect(buf.chars[0]![0]).toBe('+')
+    expect(buf.chars[1]![1]).toBe('░')
+    expect(buf.chars[0]![6]).toBe('H')
+    expect(buf.styles[0]![6]).toBe('accentText')
+    expect(buf.chars[0]![8]).toBe('🚀')
+  })
+
+  it('handles astral Unicode titles in stampSectionFrame without splitting surrogate pairs', () => {
+    const buf = stampSectionFrame(
+      { col: 0, row: 0, width: 12, height: 3 },
+      'border', 'bg', '🚀🔥🎉✨🌟💫🎯🏆', 'modalTitle',
+    )
+    const rowStr = buf.chars[0]!.join('')
+    expect(rowStr).toContain('🚀')
+    expect(rowStr).toContain('…')
+    // Every cell is a complete codepoint (no lone UTF-16 surrogates)
+    for (const cell of buf.chars[0]!) {
+      expect(cell).toBe(Array.from(cell).join(''))
+      expect(cell.length === 1 || (cell.codePointAt(0) ?? 0) > 0xffff).toBe(true)
+    }
   })
 })

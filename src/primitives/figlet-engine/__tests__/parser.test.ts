@@ -73,4 +73,11 @@ describe('parseFLF', () => {
     const aChar = font.characters[65]![0]
     expect(aChar!.length).toBe(6) // height = 6
   })
+
+  it('normalizes CRLF line endings cleanly', () => {
+    const crlf = MINI_FLF.replace(/\n/g, '\r\n')
+    const font = parseFLF(crlf)
+    expect(font.height).toBe(2)
+    expect(font.characters[33]![0]).toEqual(['| ', '|_'])
+  })
 })

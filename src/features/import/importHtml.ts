@@ -1,19 +1,27 @@
-import type { FIGMIIDocument, Layer } from '@primitives/document-model/types.ts';
+import type { FIGMIIDocument, Layer, SemanticRegion } from '@primitives/document-model/types.ts';
 import type { Palette, StyleKey } from '@primitives/style-system/types.ts';
 import { createEmptyDocument } from '@primitives/document-model/operations.ts';
+import { assertSafeGridDimensions, safeJsonParse } from '@primitives/document-model/serialization.ts';
+import { normalizeRuntimeMetadata } from '@primitives/runtime-semantics/defaults.ts';
+import type { LegacyFigMeRuntimeMetadata } from '@primitives/runtime-semantics/types.ts';
 
 /**
  * Import a Figmii-exported HTML file back into a FIGMIIDocument.
  *
  * Parses the character grid and inline styles from <span> elements
- * and rebuilds one literal text-block layer per styled HTML span.
+ * and rebuilds one literal text-block layer per styled HTML span,
+ * plus any embedded runtime semantics payload in <script data-runtime-semantics>.
  */
 export function importHtml(html: string): FIGMIIDocument {
   const parser = new DOMParser();
   const htmlDoc = parser.parseFromString(html, 'text/html');
 
-  // Extract grid config from CSS
+  // Extract grid config from CSS and enforce safe bounds
   const gridConfig = extractGridConfig(htmlDoc);
+  assertSafeGridDimensions(gridConfig.canvasCols, gridConfig.canvasRows, 'HTML import');
+
+  // Extract embedded runtime semantics (regions + document runtime) if present
+  const embeddedSemantics = extractRuntimeSemantics(htmlDoc);
 
   // Extract title
   const title = htmlDoc.querySelector('title')?.textContent ?? 'Imported';
@@ -77,20 +85,93 @@ export function importHtml(html: string): FIGMIIDocument {
     }
   }
 
-  if (!hasVisibleContent) {
-    return doc;
-  }
+  const runtimePatch = embeddedSemantics.runtime
+    ? normalizeRuntimeMetadata(embeddedSemantics.runtime)
+    : doc.runtime;
 
   const updatedPage = {
     ...page,
-    layers,
-    layerOrder,
+    ...(hasVisibleContent ? { layers, layerOrder } : {}),
+    ...(embeddedSemantics.regions
+      ? {
+          regions: embeddedSemantics.regions,
+          regionOrder: embeddedSemantics.regionOrder,
+        }
+      : {}),
   };
+
+  if (!hasVisibleContent && !embeddedSemantics.regions && !embeddedSemantics.runtime) {
+    return doc;
+  }
 
   return {
     ...doc,
+    runtime: runtimePatch,
     pages: [updatedPage],
   };
+}
+
+function extractRuntimeSemantics(htmlDoc: Document): {
+  regions?: Record<string, SemanticRegion>;
+  regionOrder?: string[];
+  runtime?: Partial<LegacyFigMeRuntimeMetadata>;
+} {
+  const scriptEl = htmlDoc.querySelector('script[data-runtime-semantics]');
+  const rawText = scriptEl?.textContent?.trim();
+  if (!rawText) return {};
+
+  try {
+    const parsed = safeJsonParse(rawText);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return {};
+    }
+    const payload = parsed as {
+      regions?: unknown;
+      runtime?: unknown;
+    };
+
+    let regions: Record<string, SemanticRegion> | undefined;
+    let regionOrder: string[] | undefined;
+
+    if (Array.isArray(payload.regions)) {
+      const map: Record<string, SemanticRegion> = {};
+      const order: string[] = [];
+      for (const candidate of payload.regions) {
+        if (!isValidRegionCandidate(candidate)) continue;
+        map[candidate.id] = candidate;
+        order.push(candidate.id);
+      }
+      if (order.length > 0) {
+        regions = map;
+        regionOrder = order;
+      }
+    }
+
+    const runtime = typeof payload.runtime === 'object' && payload.runtime !== null && !Array.isArray(payload.runtime)
+      ? payload.runtime as Partial<LegacyFigMeRuntimeMetadata>
+      : undefined;
+
+    return { regions, regionOrder, runtime };
+  } catch {
+    return {};
+  }
+}
+
+function isValidRegionCandidate(value: unknown): value is SemanticRegion {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const candidate = value as Partial<SemanticRegion>;
+  if (typeof candidate.id !== 'string' || !candidate.id.trim()) return false;
+  if (typeof candidate.componentKind !== 'string' || !candidate.componentKind.trim()) return false;
+  const rect = candidate.shape?.rect;
+  if (!rect || typeof rect !== 'object') return false;
+  return (
+    Number.isFinite(rect.col)
+    && Number.isFinite(rect.row)
+    && Number.isFinite(rect.width)
+    && Number.isFinite(rect.height)
+    && rect.width > 0
+    && rect.height > 0
+  );
 }
 
 function extractGridConfig(htmlDoc: Document) {
@@ -101,10 +182,14 @@ function extractGridConfig(htmlDoc: Document) {
   const lineHeightMatch = style.match(/line-height:\s*(\d+(?:\.\d+)?)/);
   const rowHeightMatch = style.match(/\.row\s*\{[^}]*height:\s*(\d+(?:\.\d+)?)px/);
 
-  const fontSize = fontSizeMatch ? parseFloat(fontSizeMatch[1]!) : 14;
-  const lineHeight = lineHeightMatch ? parseFloat(lineHeightMatch[1]!) : 1.35;
-  const cellHeight = rowHeightMatch ? parseFloat(rowHeightMatch[1]!) : 18.9;
-  const cellWidth = cellHeight / lineHeight * 0.444; // approximate mono char ratio
+  const rawFontSize = fontSizeMatch ? parseFloat(fontSizeMatch[1]!) : 14;
+  const rawLineHeight = lineHeightMatch ? parseFloat(lineHeightMatch[1]!) : 1.35;
+  const rawCellHeight = rowHeightMatch ? parseFloat(rowHeightMatch[1]!) : 18.9;
+
+  const fontSize = Number.isFinite(rawFontSize) && rawFontSize > 0 ? rawFontSize : 14;
+  const lineHeight = Number.isFinite(rawLineHeight) && rawLineHeight > 0 ? rawLineHeight : 1.35;
+  const cellHeight = Number.isFinite(rawCellHeight) && rawCellHeight > 0 ? rawCellHeight : 18.9;
+  const cellWidth = (cellHeight / lineHeight) * 0.444; // approximate mono char ratio
 
   // Count grid dimensions from content
   const rows = htmlDoc.querySelectorAll('.row');

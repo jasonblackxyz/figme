@@ -2,10 +2,12 @@
 
 Ideas and deferred work items for Figmii.
 
-## Auto-save / State Persistence
+## Completed
 
-Browser reloads (from Vite restarts, accidental navigation, etc.) wipe all in-memory state. Add persistence so designs survive reloads:
-- localStorage auto-save already exists (`src/features/file-io/autoSave.ts`) but only runs every 30s
-- Consider auto-restore on app startup from the last auto-save
-- Consider shorter auto-save intervals or save-on-change
-- IndexedDB for larger documents that exceed localStorage limits
+- **Auto-save / State Persistence** — Implemented per-tab auto-save (`src/features/file-io/autoSave.ts` + `persistenceDb.ts`) writing timestamped snapshots to `localStorage` and IndexedDB, flushing on `beforeunload`/`pagehide`/`visibilitychange`, auto-restoring the newest valid snapshot on startup, and protecting active tabs via Web Locks.
+
+## Open
+
+- **Cross-repo alignment with `readme-app` `format: 1`**: Standalone `FIGMII` currently exports `readme-design-package-v1` (which targeted `readme-app`'s retired buffer renderer in `_archive/figmii/`). Decide whether to deprecate the `readme-design-package-v1` target or implement a compiler targeting `readme-app`'s active `src/design/format` schema.
+- **Playwright E2E suite**: Add browser smoke specs under `e2e/` (matching `playwright.config.ts`) and wire into `.github/workflows/ci.yml`.
+- **Image-to-ASCII renderer**: Implement `renderImageToAscii` in `src/primitives/image-pipeline/renderer.ts` (currently an experimental stub).

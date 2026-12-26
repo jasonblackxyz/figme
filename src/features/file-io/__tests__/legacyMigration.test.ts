@@ -110,7 +110,7 @@ beforeEach(async () => {
 });
 
 describe('migrateFigmeToFigmii — localStorage', () => {
-  it('renames legacy keys to figmii_* equivalents', async () => {
+  it('copies legacy keys to figmii_* equivalents while keeping legacy keys read-only', async () => {
     localStorage.setItem(oldKey('autosave'), 'legacy-value');
     localStorage.setItem(oldKey('autosave_tab-1'), 'doc-1');
     localStorage.setItem(oldKey('autosave_tab-2'), 'doc-2');
@@ -127,19 +127,20 @@ describe('migrateFigmeToFigmii — localStorage', () => {
     expect(localStorage.getItem('figmii_v2_migrated')).toBe('true');
     expect(localStorage.getItem('unrelated')).toBe('keep');
 
-    expect(localStorage.getItem(oldKey('autosave'))).toBeNull();
-    expect(localStorage.getItem(oldKey('autosave_tab-1'))).toBeNull();
-    expect(localStorage.getItem(oldKey('heartbeat_tab-1'))).toBeNull();
+    // Rollback-safe: legacy keys remain intact
+    expect(localStorage.getItem(oldKey('autosave'))).toBe('legacy-value');
+    expect(localStorage.getItem(oldKey('autosave_tab-1'))).toBe('doc-1');
+    expect(localStorage.getItem(oldKey('heartbeat_tab-1'))).toBe('123');
   });
 
-  it('does not overwrite an existing new key if both are present', async () => {
+  it('does not overwrite an existing new key if both are present and preserves legacy key', async () => {
     localStorage.setItem(oldKey('autosave_tab-1'), 'old');
     localStorage.setItem('figmii_autosave_tab-1', 'new');
 
     await migrateFigmeToFigmii();
 
     expect(localStorage.getItem('figmii_autosave_tab-1')).toBe('new');
-    expect(localStorage.getItem(oldKey('autosave_tab-1'))).toBeNull();
+    expect(localStorage.getItem(oldKey('autosave_tab-1'))).toBe('old');
   });
 
   it('sets the migration sentinel', async () => {
@@ -159,16 +160,16 @@ describe('migrateFigmeToFigmii — localStorage', () => {
 });
 
 describe('migrateFigmeToFigmii — sessionStorage', () => {
-  it('renames the legacy tab-id key to figmii_tab_id', async () => {
+  it('copies the legacy tab-id key to figmii_tab_id while keeping legacy key read-only', async () => {
     sessionStorage.setItem(oldTabIdKey(), 'tab_abc');
     await migrateFigmeToFigmii();
     expect(sessionStorage.getItem('figmii_tab_id')).toBe('tab_abc');
-    expect(sessionStorage.getItem(oldTabIdKey())).toBeNull();
+    expect(sessionStorage.getItem(oldTabIdKey())).toBe('tab_abc');
   });
 });
 
 describe('migrateFigmeToFigmii — IndexedDB', () => {
-  it('copies records from the legacy DB to the new DB and deletes the old one', async () => {
+  it('copies records from the legacy DB to the new DB while preserving the old DB read-only', async () => {
     await seedOldDb([
       { tabId: 'tab-1', docName: 'Doc One' },
       { tabId: 'tab-2', docName: 'Doc Two' },
@@ -178,12 +179,32 @@ describe('migrateFigmeToFigmii — IndexedDB', () => {
     await migrateFigmeToFigmii();
 
     expect(await countRecords(NEW_DB)).toBe(3);
-    expect(await dbExists(OLD_DB)).toBe(false);
+    expect(await dbExists(OLD_DB)).toBe(true);
+    expect(await countRecords(OLD_DB)).toBe(3);
   });
 
   it('does nothing when the legacy DB does not exist', async () => {
     await migrateFigmeToFigmii();
     expect(await dbExists(NEW_DB)).toBe(false);
     expect(await dbExists(OLD_DB)).toBe(false);
+  });
+
+  it('does not create an empty legacy DB when indexedDB.databases() is unavailable', async () => {
+    const origDatabases = indexedDB.databases;
+    Object.defineProperty(indexedDB, 'databases', {
+      configurable: true,
+      value: undefined,
+    });
+    try {
+      await migrateFigmeToFigmii();
+    } finally {
+      Object.defineProperty(indexedDB, 'databases', {
+        configurable: true,
+        value: origDatabases,
+      });
+    }
+
+    expect(await dbExists(OLD_DB)).toBe(false);
+    expect(await dbExists(NEW_DB)).toBe(false);
   });
 });
